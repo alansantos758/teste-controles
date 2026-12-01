@@ -191,9 +191,14 @@ canvas{max-width:100%;height:auto;display:block;margin:0 auto}
 .hbar input{flex:1;min-width:220px}
 .stats{color:var(--muted);font-size:14px;margin:0 0 12px}
 .stats b{color:var(--text)}
+.cfgnota{color:var(--muted);font-size:13px;margin:6px 0 12px}
+.cfgtbl input{width:100px;padding:6px 8px}
+.cfgtbl input.cfgerro{border-color:var(--bad)}
+.cfgtbl tr.cfgmudou td:first-child{font-weight:600}
+.cfgpad{color:var(--muted)}
 @media print{
   :root{--bg:#fff;--panel:#fff;--panel2:#f3f4f6;--line:#d1d5db;--text:#111;--muted:#555}
-  header,.noprint,#view-test,#view-history,.overlay{display:none!important}
+  header,.noprint,#view-test,#view-history,#view-config,.overlay{display:none!important}
   main{padding:0}
   .pill.ok,.bchip.ok{color:#15803d} .pill.warn,.bchip.warn{color:#b45309} .pill.fail,.bchip.fail{color:#b91c1c} .pill.miss,.bchip.miss{color:#1d4ed8}
 }
@@ -202,7 +207,7 @@ canvas{max-width:100%;height:auto;display:block;margin:0 auto}
 <body>
 <header>
   <div class="brand"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 11h4M8 9v4M15 12h.01M18 10h.01"/><path d="M17.3 5H6.7a4 4 0 0 0-4 3.6l-.7 6.6A3 3 0 0 0 5 18.5c1 0 1.9-.5 2.4-1.3L8.5 15h7l1.1 2.2c.5.8 1.4 1.3 2.4 1.3a3 3 0 0 0 3-3.3l-.7-6.6a4 4 0 0 0-4-3.6Z"/></svg>Teste de Controles</div>
-  <nav><button data-view="test" class="active">Teste</button><button data-view="bench">Bateria</button><button data-view="history">Histórico</button></nav>
+  <nav><button data-view="test" class="active">Teste</button><button data-view="bench">Bateria</button><button data-view="history">Histórico</button><button data-view="config">Configuração</button></nav>
   <label class="op">Operador <input id="op" placeholder="Seu nome" autocomplete="off"></label>
 </header>
 <main>
@@ -269,6 +274,17 @@ canvas{max-width:100%;height:auto;display:block;margin:0 auto}
       <thead><tr><th>Data</th><th>ID</th><th>Modelo</th><th>Operador</th><th>Resultado</th><th>Bateria</th><th>Problemas / pendências</th></tr></thead>
       <tbody id="hbody"></tbody>
     </table></div>
+  </section>
+  <section id="view-config" hidden>
+    <div class="panel">
+      <div class="thead"><h3>Limite de drift por modelo</h3><button class="btn sm" id="cfgreset">Restaurar padrões</button></div>
+      <p class="cfgnota">Desvio do centro com o analógico solto, de 0 a 1. Acima de <b>Alerta</b> o laudo dá atenção; acima de <b>Reprova</b>, reprova. Valores iguais = sem faixa de alerta. Vale só para este computador.</p>
+      <table class="tbl cfgtbl">
+        <thead><tr><th>Modelo</th><th>Alerta acima de</th><th>Reprova acima de</th><th>Padrão</th></tr></thead>
+        <tbody id="cfgbody"></tbody>
+      </table>
+      <p class="cfgnota" id="cfgmsg"></p>
+    </div>
   </section>
 </main>
 <div id="pause" class="overlay" hidden><div class="panel"><h2>Controle desconectado</h2><p class="lead">Reconecte e aperte qualquer botão para continuar — o que já foi registrado está mantido.<br><kbd>Esc</kbd> cancela o teste.</p></div></div>
@@ -399,14 +415,45 @@ const lab = (i, fam) => {
 const stage = html => { $('#stage').innerHTML = html; };
 const hint = t => { const h = $('#hint'); if (h) h.textContent = t; };
 const grade = (v, t) => v > t.fail ? 'fail' : v > t.warn ? 'warn' : 'ok';
-const driftLim = T => T && T.x360 ? CFG.drift360 : CFG.drift;
+// ---------- limite de drift por modelo (aba Configuração) ----------
+// Padrão = CFG; o ajuste da aba Configuração fica salvo neste computador (localStorage).
+const DRIFT_MODELOS = [
+  {k: 'xbox',    nome: 'Xbox One / Series',          pad: CFG.drift},
+  {k: 'x360',    nome: 'Xbox 360',                   pad: CFG.drift360},
+  {k: 'ds3',     nome: 'DualShock 3 (PS3)',          pad: CFG.drift},
+  {k: 'ds4',     nome: 'DualShock 4 (PS4)',          pad: CFG.drift},
+  {k: 'ds5',     nome: 'DualSense (PS5)',            pad: CFG.drift},
+  {k: 'edge',    nome: 'DualSense Edge (PS5)',       pad: CFG.drift},
+  {k: 'ps',      nome: 'PlayStation não identificado', pad: CFG.drift},
+  {k: 'generic', nome: 'Controle genérico',          pad: CFG.drift},
+];
+const DriftConfig = {
+  CHAVE: 'ctrltest.driftLim',
+  modelo(k) { return DRIFT_MODELOS.find(m => m.k === k) || DRIFT_MODELOS.find(m => m.k === 'generic'); },
+  valido(v) { return !!v && v.warn > 0 && v.fail <= 1 && v.fail >= v.warn; },
+  limite(k) {
+    const m = this.modelo(k), v = store.get(this.CHAVE, {})[m.k];
+    return this.valido(v) ? {warn: +v.warn, fail: +v.fail} : {...m.pad};
+  },
+  salvar(k, v) { const c = store.get(this.CHAVE, {}); c[k] = v; store.set(this.CHAVE, c); },
+  restaurar() { store.set(this.CHAVE, {}); },
+};
+// Modelo do teste → chave da tabela de limites
+function chaveDrift(T) {
+  if (!T || T.fam === 'generic') return 'generic';
+  if (T.fam === 'xbox') return T.x360 ? 'x360' : 'xbox';
+  const m = T.model || '';
+  return /Edge/.test(m) ? 'edge' : /DualSense/.test(m) ? 'ds5' : /DualShock 4/.test(m) ? 'ds4' : /DualShock 3/.test(m) ? 'ds3' : 'ps';
+}
+const driftLim = T => DriftConfig.limite(chaveDrift(T));
+const driftTxt = T => { const l = driftLim(T); return l.warn < l.fail ? `alerta acima de ${f3(l.warn)}, reprova acima de ${f3(l.fail)}` : `reprova acima de ${f3(l.fail)}`; };
 // Xbox 360 pelo Product ID ou pelo nome do item vindo do app de Compras; o operador ainda pode marcar no teste
 const is360Inicial = () => S.fam === 'xbox' && (S.x360 || !!(OSP && /xbox\s*360/i.test(OSP.nome || '')));
 function setX360(on) {
   const T = S.T;
   if (!T || T.fam !== 'xbox') return;
   T.x360 = on; T.model = on ? 'Controle Xbox 360' : 'Controle Xbox';
-  logEv(on ? 'Marcado como Xbox 360: drift reprova acima de 0,200' : 'Desmarcado Xbox 360: drift reprova acima de 0,080');
+  logEv(`${on ? 'Marcado' : 'Desmarcado'} Xbox 360: drift ${driftTxt(T)}`);
 }
 const gradeLow = (v, t) => v < t.fail ? 'fail' : v < t.warn ? 'warn' : 'ok';
 const worse = (a, b) => RANK[b] > RANK[a] ? b : a;
@@ -899,8 +946,9 @@ async function runCalib() {
     return;
   }
   C.phase = 'review';
-  const cell = (a, b) => `<td>${f3(a)}</td><td class="${b <= CFG.drift.warn ? 'good' : 'bad'}">${f3(b)}</td>`;
-  const still = [C.after.L, C.after.R].some(s => s.off > CFG.drift.warn);
+  const lim = driftLim(S.T).warn;
+  const cell = (a, b) => `<td>${f3(a)}</td><td class="${b <= lim ? 'good' : 'bad'}">${f3(b)}</td>`;
+  const still = [C.after.L, C.after.R].some(s => s.off > lim);
   calibUI(`<h2>Resultado da calibração</h2>
     <table class="cmp"><tr><th>Analógico</th><th>Antes</th><th>Depois</th></tr>
       <tr><td>Esquerdo</td>${cell(C.before.L.off, C.after.L.off)}</tr>
@@ -964,7 +1012,7 @@ function drawStick(cv, sec, trail, x, y, lim) {
   c.beginPath();
   trail.forEach(([tx, ty], k) => { const px = cx + tx * R, py = cy + ty * R; k ? c.lineTo(px, py) : c.moveTo(px, py); });
   c.strokeStyle = 'rgba(79,140,255,.5)'; c.lineWidth = 1.5; c.stroke();
-  // zona permitida: dentro do círculo verde o desvio não conta como drift (0,080; Xbox 360: 0,200)
+  // zona permitida: dentro do círculo verde o desvio não conta como drift (limite do modelo, aba Configuração)
   if (lim) {
     const zr = Math.max(3, lim * R);
     c.beginPath(); c.arc(cx, cy, zr, 0, 2 * Math.PI); c.fillStyle = 'rgba(34,197,94,.22)'; c.fill();
@@ -1172,7 +1220,7 @@ function renderShell() {
       <div><h3>Analógico direito</h3><canvas id="cvR" width="190" height="190"></canvas><p class="mini" id="infR"></p><div class="retbox" id="drR"></div></div>
     </div>
     <div class="calrow"><button class="btn sm" id="calbtn" data-k="calib">Corrigir drift</button><span class="mini" id="calwhy"></span></div>
-    ${T.fam === 'xbox' ? `<label class="calrow mini" style="cursor:pointer"><input type="checkbox" id="x360" ${T.x360 ? 'checked' : ''}> É um <b>Xbox 360</b> — drift só reprova acima de 0,200 (demais: 0,080)</label>` : ''}
+    ${T.fam === 'xbox' ? `<label class="calrow mini" style="cursor:pointer"><input type="checkbox" id="x360" ${T.x360 ? 'checked' : ''}> É um <b>Xbox 360</b> — drift reprova acima de ${f3(DriftConfig.limite('x360').fail)} (demais Xbox: ${f3(DriftConfig.limite('xbox').fail)})</label>` : ''}
     <div class="sec"><h3>Gatilhos</h3>
       ${Object.keys(T.tr).map(i => `<div class="trow"><b>${esc(lab(+i))}</b><div class="tbar"><i id="tb${i}"></i><b id="tm${i}"></b></div><span class="mini" id="ti${i}"></span></div>`).join('')}</div>
     <div class="sec"><h3>Vibração</h3>
@@ -1308,7 +1356,7 @@ function evaluate(T, now) {
       const off = Math.max(...de.map(e => e.off)), sd = median(de.map(e => e.std));
       let st = pr.length ? 'fail' : grade(off, driftLim(T));
       let d = pr.length ? `não retorna ao centro após toque ${pr.map(e => DIR_SETA[e.dir]).join(' ')} (parou em ${f3(Math.max(...pr.map(e => e.off)))})`
-        : `pior desvio ${f3(off)} solto${T.x360 ? ' (limite do Xbox 360: 0,200)' : ''}`;
+        : `pior desvio ${f3(off)} solto (${DriftConfig.modelo(chaveDrift(T)).nome}: ${driftTxt(T)})`;
       d += ' · ' + conta;
       if (st !== 'fail' && falta.length) { st = 'miss'; d += ` — faltam ${falta.map(x => `${DIR_SETA[x]} ${N - R[x].length}x`).join(', ')} (mínimo ${N}x por direção)`; }
       // oscilação só informa: drift registrado é apenas o desvio acima do limite
@@ -1844,13 +1892,37 @@ function exportCSV() {
 function showView(v) {
   S.view = v;
   $('#view-test').hidden = v !== 'test'; $('#view-report').hidden = v !== 'report'; $('#view-history').hidden = v !== 'history';
-  $('#view-bench').hidden = v !== 'bench';
+  $('#view-bench').hidden = v !== 'bench'; $('#view-config').hidden = v !== 'config';
   document.querySelectorAll('nav button').forEach(b => {
     b.classList.toggle('active', b.dataset.view === v || (v === 'report' && b.dataset.view === (S.reportFromHist ? 'history' : 'test')));
     b.disabled = S.mode === 'test';
   });
   if (v === 'history') renderHistory();
   if (v === 'bench') benchOpen().then(benchRender);
+  if (v === 'config') renderConfig();
+}
+
+// ---------- aba Configuração: limite de drift por modelo ----------
+function renderConfig(msg = '') {
+  const campo = (k, t, v) => `<input type="number" min="0.005" max="1" step="0.005" value="${v}" data-cfg="${k}:${t}" aria-label="${t}">`;
+  $('#cfgbody').innerHTML = DRIFT_MODELOS.map(m => {
+    const l = DriftConfig.limite(m.k), mudou = l.warn !== m.pad.warn || l.fail !== m.pad.fail;
+    return `<tr${mudou ? ' class="cfgmudou"' : ''}><td>${esc(m.nome)}</td><td>${campo(m.k, 'warn', l.warn)}</td><td>${campo(m.k, 'fail', l.fail)}</td>
+      <td class="cfgpad">${f3(m.pad.warn)}${m.pad.warn !== m.pad.fail ? ' / ' + f3(m.pad.fail) : ''}</td></tr>`;
+  }).join('');
+  $('#cfgmsg').textContent = msg;
+}
+function salvarConfig(input) {
+  const k = input.dataset.cfg.split(':')[0], row = input.closest('tr');
+  const v = {warn: parseFloat(row.querySelector('[data-cfg$=":warn"]').value), fail: parseFloat(row.querySelector('[data-cfg$=":fail"]').value)};
+  const nome = DriftConfig.modelo(k).nome;
+  if (!DriftConfig.valido(v)) {
+    row.querySelectorAll('input').forEach(i => i.classList.add('cfgerro'));
+    $('#cfgmsg').textContent = `${nome}: não salvo — use valores entre 0 e 1, com Alerta menor ou igual a Reprova.`;
+    return;
+  }
+  DriftConfig.salvar(k, v);
+  renderConfig(`${nome} salvo: ${v.warn < v.fail ? `alerta acima de ${f3(v.warn)}, ` : ''}reprova acima de ${f3(v.fail)}.`);
 }
 function handleKey(k) {
   initAudio();
@@ -1904,6 +1976,11 @@ document.addEventListener('click', e => {
   if (bb && !bb.disabled) { const [act, n] = bb.dataset.b.split(':'); benchAction(act, +n); return; }
   const tr = e.target.closest('tr[data-h]');
   if (tr) renderReport(S.hlist[+tr.dataset.h], true);
+});
+$('#cfgbody').addEventListener('change', e => { if (e.target.dataset.cfg) salvarConfig(e.target); });
+$('#cfgreset').addEventListener('click', () => {
+  if (!confirm('Voltar todos os limites de drift ao padrão?')) return;
+  DriftConfig.restaurar(); renderConfig('Limites de drift voltaram ao padrão.');
 });
 $('#hq').addEventListener('input', renderHistory);
 $('#hf').addEventListener('change', renderHistory);
