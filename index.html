@@ -278,7 +278,7 @@ canvas{max-width:100%;height:auto;display:block;margin:0 auto}
   <section id="view-config" hidden>
     <div class="panel">
       <div class="thead"><h3>Limite de drift por modelo</h3><button class="btn sm" id="cfgreset">Restaurar padrões</button></div>
-      <p class="cfgnota">Desvio do centro com o analógico solto, de 0 a 1. Acima de <b>Alerta</b> o laudo dá atenção; acima de <b>Reprova</b>, reprova. Valores iguais = sem faixa de alerta. Vale só para este computador.</p>
+      <p class="cfgnota">Desvio do centro com o analógico solto, de 0 a 1. Acima de <b>Alerta</b> o laudo dá atenção; acima de <b>Reprova</b>, reprova. Valores iguais = sem faixa de alerta. Fica salvo na planilha e vale para todos os computadores; quem alterou fica no Log de alterações (nome do campo Operador).</p>
       <table class="tbl cfgtbl">
         <thead><tr><th>Modelo</th><th>Alerta acima de</th><th>Reprova acima de</th><th>Padrão</th></tr></thead>
         <tbody id="cfgbody"></tbody>
@@ -416,7 +416,10 @@ const stage = html => { $('#stage').innerHTML = html; };
 const hint = t => { const h = $('#hint'); if (h) h.textContent = t; };
 const grade = (v, t) => v > t.fail ? 'fail' : v > t.warn ? 'warn' : 'ok';
 // ---------- limite de drift por modelo (aba Configuração) ----------
-// Padrão = CFG; o ajuste da aba Configuração fica salvo neste computador (localStorage).
+// Padrão = CFG. Os ajustes ficam na planilha "Teste de Controles - Configuração" (Web App em
+// projetos/teste-controles-config), iguais em todos os PCs. Cópia local no localStorage: o teste
+// lê dela sem esperar a rede e continua funcionando sem internet com a última cópia baixada.
+const DRIFT_API = 'https://script.google.com/macros/s/AKfycbx_wGl3CPaNtKmKA8fMMshJCxYcuJ4tVxlQPibzfv4lXcQttrzEgTVHACCzpsBdux1u/exec';
 const DRIFT_MODELOS = [
   {k: 'xbox',    nome: 'Xbox One / Series',          pad: CFG.drift},
   {k: 'x360',    nome: 'Xbox 360',                   pad: CFG.drift360},
@@ -435,8 +438,21 @@ const DriftConfig = {
     const m = this.modelo(k), v = store.get(this.CHAVE, {})[m.k];
     return this.valido(v) ? {warn: +v.warn, fail: +v.fail} : {...m.pad};
   },
-  salvar(k, v) { const c = store.get(this.CHAVE, {}); c[k] = v; store.set(this.CHAVE, c); },
-  restaurar() { store.set(this.CHAVE, {}); },
+  sinc: null,   // última sincronização com a planilha (Date) ou null
+  carregar() { return this._chamar(); },
+  salvar(k, v) { return this._chamar({acao: 'salvar', k, warn: v.warn, fail: v.fail, operador: $('#op').value}); },
+  restaurar() { return this._chamar({acao: 'restaurar', operador: $('#op').value}); },
+  // GET lê; POST em text/plain (sem preflight de CORS, aceito pelo Apps Script). Atualiza a cópia local.
+  async _chamar(corpo) {
+    const opcoes = corpo ? {method: 'POST', headers: {'Content-Type': 'text/plain;charset=utf-8'}, body: JSON.stringify(corpo)} : {};
+    const r = await fetch(DRIFT_API, opcoes);
+    let j;
+    try { j = await r.json(); } catch (e) { throw new Error('a planilha não respondeu (HTTP ' + r.status + ')'); }
+    if (!j.ok) throw new Error(j.erro || 'erro na planilha');
+    store.set(this.CHAVE, j.limites || {});
+    this.sinc = new Date();
+    return j.limites;
+  },
 };
 // Modelo do teste → chave da tabela de limites
 function chaveDrift(T) {
@@ -1616,6 +1632,7 @@ function renderReport(rec, fromHist) {
 // ---------- tela inicial ----------
 function showStart() {
   S.mode = 'idle'; S.T = null; showView('test'); padReset();
+  DriftConfig.carregar().catch(e => console.warn('Limites de drift: ' + e.message));   // atualiza a cópia local para o próximo teste
   stage(`${osBar()}<h2 id="sTitle"></h2>
     <p class="lead" id="sLead"></p>
     <label class="field"><span>ID / código do controle</span><input id="cid" autocomplete="off" spellcheck="false" placeholder="Bipe ou digite — opcional"></label>
@@ -1899,7 +1916,7 @@ function showView(v) {
   });
   if (v === 'history') renderHistory();
   if (v === 'bench') benchOpen().then(benchRender);
-  if (v === 'config') renderConfig();
+  if (v === 'config') abrirConfig();
 }
 
 // ---------- aba Configuração: limite de drift por modelo ----------
@@ -1912,7 +1929,16 @@ function renderConfig(msg = '') {
   }).join('');
   $('#cfgmsg').textContent = msg;
 }
-function salvarConfig(input) {
+const hhmm = d => d.toLocaleTimeString('pt-BR', {hour: '2-digit', minute: '2-digit'});
+const semPlanilha = e => `Sem conexão com a planilha (${e.message}) — usando a última cópia deste computador.`;
+// Bloqueia a tabela enquanto conversa com a planilha
+const cfgOcupado = on => document.querySelectorAll('#cfgbody input, #cfgreset').forEach(i => { i.disabled = on; });
+async function abrirConfig() {
+  renderConfig('Buscando os limites na planilha…'); cfgOcupado(true);
+  try { await DriftConfig.carregar(); renderConfig(`Limites da planilha, atualizados às ${hhmm(DriftConfig.sinc)}. Vale para todos os computadores.`); }
+  catch (e) { renderConfig(semPlanilha(e)); }
+}
+async function salvarConfig(input) {
   const k = input.dataset.cfg.split(':')[0], row = input.closest('tr');
   const v = {warn: parseFloat(row.querySelector('[data-cfg$=":warn"]').value), fail: parseFloat(row.querySelector('[data-cfg$=":fail"]').value)};
   const nome = DriftConfig.modelo(k).nome;
@@ -1921,8 +1947,11 @@ function salvarConfig(input) {
     $('#cfgmsg').textContent = `${nome}: não salvo — use valores entre 0 e 1, com Alerta menor ou igual a Reprova.`;
     return;
   }
-  DriftConfig.salvar(k, v);
-  renderConfig(`${nome} salvo: ${v.warn < v.fail ? `alerta acima de ${f3(v.warn)}, ` : ''}reprova acima de ${f3(v.fail)}.`);
+  $('#cfgmsg').textContent = `Salvando ${nome}…`; cfgOcupado(true);
+  try {
+    await DriftConfig.salvar(k, v);
+    renderConfig(`${nome} salvo na planilha: ${v.warn < v.fail ? `alerta acima de ${f3(v.warn)}, ` : ''}reprova acima de ${f3(v.fail)}.`);
+  } catch (e) { renderConfig(`${nome}: não salvo — ${e.message}. Os valores da planilha não mudaram.`); }
 }
 function handleKey(k) {
   initAudio();
@@ -1980,7 +2009,9 @@ document.addEventListener('click', e => {
 $('#cfgbody').addEventListener('change', e => { if (e.target.dataset.cfg) salvarConfig(e.target); });
 $('#cfgreset').addEventListener('click', () => {
   if (!confirm('Voltar todos os limites de drift ao padrão?')) return;
-  DriftConfig.restaurar(); renderConfig('Limites de drift voltaram ao padrão.');
+  cfgOcupado(true);
+  DriftConfig.restaurar().then(() => renderConfig('Limites de drift voltaram ao padrão em todos os computadores.'),
+    e => renderConfig(`Não restaurado — ${e.message}.`));
 });
 $('#hq').addEventListener('input', renderHistory);
 $('#hf').addEventListener('change', renderHistory);
