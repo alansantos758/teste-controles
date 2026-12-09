@@ -599,11 +599,25 @@ const currentPad = () => S.padIndex == null ? null : navigator.getGamepads()[S.p
 function pickPad() {
   const pads = [...navigator.getGamepads()].filter(p => p && p.connected);
   let gp;
-  if (S.mode === 'test') gp = pads.find(p => p.index === S.padIndex) || (S.padIndex == null ? newest(pads) : null);
+  if (S.mode === 'test') {
+    gp = pads.find(p => p.index === S.padIndex) || (S.padIndex == null ? newest(pads) : null);
+    const outro = entradaQueAssumiu(pads, gp);
+    if (outro) { logEv(`Controle passou a responder em outra entrada do navegador (#${S.padIndex} → #${outro.index})`); gp = outro; }
+  }
   else gp = newest(pads);
   if (!gp) { if (S.padIndex != null) padLost(); return null; }
   if (gp.index !== S.padIndex || gp.id !== S.padId) padChanged(gp);
   return gp;
+}
+/**
+ * O mesmo controle pode reaparecer em outra entrada (ScpToolkit e outros drivers criam controles Xbox 360 virtuais;
+ * a entrada antiga fica "conectada" mas muda de sinal). Se a entrada do teste está parada há mais de 1,5 s e
+ * outra da mesma família acabou de mudar, o teste passa a seguir essa outra.
+ */
+function entradaQueAssumiu(pads, atual) {
+  const agora = performance.now();
+  if (atual && agora - atual.timestamp < 1500) return null;
+  return pads.find(p => p !== atual && agora - p.timestamp < 300 && detect(p.id).fam === S.fam) || null;
 }
 function padChanged(gp) {
   S.padIndex = gp.index; S.padId = gp.id;
@@ -1658,7 +1672,10 @@ function refreshStart() {
       : `Bipe ou digite o código e aperte <b>Enter</b> — ou <b>${lab(0)}</b> no controle.`;
   $('#go').disabled = !has;
   const w = [];
-  if (n > 1) w.push('Mais de um controle conectado — deixe só o que vai ser testado.');
+  const x360s = [...navigator.getGamepads()].filter(p => p && p.connected && /xbox 360/i.test(p.id)).length;
+  if (n > 1) w.push(x360s > 1
+    ? 'O navegador vê mais de um "Xbox 360": costuma ser o ScpToolkit (driver de controle de PS3) criando controles virtuais. Feche o ScpToolkit, tire o receptor sem fio se não for usar e recarregue a página.'
+    : 'Mais de um controle conectado — deixe só o que vai ser testado.');
   if (has && S.mapping !== 'standard') w.push('Mapeamento não padrão: os resultados podem não ser confiáveis.');
   if (!S._startHint) hint(w.join(' '));
 }
@@ -2036,7 +2053,7 @@ const Diag = {
     if (!el) { el = document.createElement('div'); el.id = 'diag'; el.className = 'diag'; document.body.appendChild(el); }
     const pads = [...navigator.getGamepads()].filter(Boolean).map(p => {
       const parado = Math.max(0, (now - p.timestamp) / 1000);
-      return `${p.index === S.padIndex ? '▶' : ' '} #${p.index} ${p.connected ? '' : '(desligado) '}${p.id.slice(0, 48)} · ${p.mapping || 'sem mapeamento'} · ${parado < 1 ? 'enviando' : 'sem sinal há ' + parado.toFixed(0) + ' s'}`;
+      return `${p.index === S.padIndex ? '▶' : ' '} #${p.index} ${p.connected ? '' : '(desligado) '}${p.id.slice(0, 48)} · ${p.mapping || 'sem mapeamento'} · ${parado < 1 ? 'mexendo agora' : 'parado há ' + parado.toFixed(0) + ' s'}`;
     });
     const err = this.erro && now - this.erroEm < 5000 ? `\n<span class="err">⚠ erro no teste (${this.vezes}x): ${esc(this.erro)}</span>` : '';
     el.innerHTML = esc(pads.length ? pads.join('\n') : 'nenhum controle visto pelo navegador') + err;
