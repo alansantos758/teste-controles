@@ -42,6 +42,8 @@ h3{margin:0 0 10px;font-size:13px;color:var(--muted);font-weight:600;text-transf
 .btn.sel-bad{background:rgba(239,68,68,.2);border-color:var(--bad)}
 kbd{font:11px ui-monospace,Consolas,monospace;padding:1px 6px;border-radius:5px;border:1px solid currentColor;opacity:.75;margin-left:6px}
 .hint{min-height:22px;color:var(--warn);font-weight:600;margin:8px 0}
+.diag{position:fixed;left:8px;bottom:6px;z-index:50;font:11px ui-monospace,Consolas,monospace;color:var(--muted,#888);background:var(--panel2,#0008);padding:3px 8px;border-radius:6px;max-width:70vw;pointer-events:none;white-space:pre-line}
+.diag .err{color:var(--bad,#ef4444);font-weight:700}
 .osbar{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;justify-content:space-between;margin:0 0 14px;padding:10px 14px;border-radius:10px;border:1px solid var(--line);border-left:5px solid var(--accent);background:var(--panel2)}
 .osbar a{color:var(--accent);font-weight:600;text-decoration:none}
 .field{display:flex;flex-direction:column;gap:6px;margin:6px 0 4px}
@@ -2020,13 +2022,34 @@ $('#hclr').addEventListener('click', () => { if (confirm('Apagar todo o históri
 $('#op').value = store.get('ctrltest.op', '');
 $('#op').addEventListener('input', e => store.set('ctrltest.op', e.target.value));
 
+// ---------- diagnóstico (rodapé): controles que o navegador vê e o último erro do laço ----------
+// Ajuda a achar por print o controle que "conecta e para de dar sinal" (ex.: o mesmo controle visto duas vezes).
+const Diag = {
+  erro: '', erroEm: 0, vezes: 0,
+  registrar(e) {
+    const msg = (e && e.message) || String(e);
+    if (msg !== this.erro) { this.erro = msg; this.vezes = 0; console.error(e); }
+    this.vezes++; this.erroEm = performance.now();
+  },
+  atualizar(now) {
+    let el = document.getElementById('diag');
+    if (!el) { el = document.createElement('div'); el.id = 'diag'; el.className = 'diag'; document.body.appendChild(el); }
+    const pads = [...navigator.getGamepads()].filter(Boolean).map(p => {
+      const parado = Math.max(0, (now - p.timestamp) / 1000);
+      return `${p.index === S.padIndex ? '▶' : ' '} #${p.index} ${p.connected ? '' : '(desligado) '}${p.id.slice(0, 48)} · ${p.mapping || 'sem mapeamento'} · ${parado < 1 ? 'enviando' : 'sem sinal há ' + parado.toFixed(0) + ' s'}`;
+    });
+    const err = this.erro && now - this.erroEm < 5000 ? `\n<span class="err">⚠ erro no teste (${this.vezes}x): ${esc(this.erro)}</span>` : '';
+    el.innerHTML = esc(pads.length ? pads.join('\n') : 'nenhum controle visto pelo navegador') + err;
+  }
+};
+
 // ---------- loop principal ----------
 let lastInfo = 0;
 function frame(now) {
   requestAnimationFrame(frame);
   try {
     const gp = pickPad();
-    if (now - lastInfo > 200) { lastInfo = now; updateInfo(); refreshStart(); }
+    if (now - lastInfo > 200) { lastInfo = now; updateInfo(); refreshStart(); Diag.atualizar(now); }
     if (!gp) return;
     const pressed = gp.buttons.map(b => b.pressed || b.value > 0.5), down = new Set(), up = new Set();
     if (S.hid && S.hidKind === 'ds5') pressed[18] = S.hs.btn.has(18);
@@ -2040,7 +2063,7 @@ function frame(now) {
     if (S.mode === 'test') { if (S.quiet) quietTick(gp, now, pressed); else if (!S.paused) tickSession({gp, now, down, up}); }
     else if (S.mode === 'idle' && S.view === 'test' && down.has(0)) startTest(false);
     else if (S.mode === 'report' && S.view === 'report' && !S.reportFromHist && down.has(0) && now - S.reportAt > 600 && !manualAberta()) showStart();
-  } catch (e) { console.error(e); }
+  } catch (e) { Diag.registrar(e); }
 }
 
 ['LX','LY','RX','RY','LT','RT'].forEach(k => RO[k] = $('#r' + k));
