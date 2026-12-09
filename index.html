@@ -45,6 +45,7 @@ kbd{font:11px ui-monospace,Consolas,monospace;padding:1px 6px;border-radius:5px;
 .diag{position:fixed;left:8px;bottom:6px;z-index:50;font:11px ui-monospace,Consolas,monospace;color:var(--muted,#888);background:var(--panel2,#0008);padding:3px 8px;border-radius:6px;max-width:70vw;pointer-events:none;white-space:pre-line}
 .diag .err{color:var(--bad,#ef4444);font-weight:700}
 .osbar{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;justify-content:space-between;margin:0 0 14px;padding:10px 14px;border-radius:10px;border:1px solid var(--line);border-left:5px solid var(--accent);background:var(--panel2)}
+.numitem{display:inline-flex;align-items:center;justify-content:center;min-width:34px;height:34px;padding:0 8px;border-radius:17px;background:var(--accent);color:#fff;font-size:20px;font-weight:800;margin-right:6px;vertical-align:middle}
 .osbar a{color:var(--accent);font-weight:600;text-decoration:none}
 .field{display:flex;flex-direction:column;gap:6px;margin:6px 0 4px}
 .field span{font-size:13px;color:var(--muted)}
@@ -358,7 +359,7 @@ const OSP = (() => {
 const normCod = c => String(c || '').trim().replace(/^0+/, '');
 const osUrl = extra => OSP.retorno + (OSP.retorno.indexOf('?') >= 0 ? '&' : '?') + extra;
 const osVoltaSemLaudo = () => osUrl(OSP.tipo === 'compra' ? OSP.volta('') : 'codigo=' + encodeURIComponent(OSP.codigo));
-const osBar = () => OSP ? `<div class="osbar"><span>${OSP.icone} <b>${esc(OSP.rotulo)}</b> · ${OSP.nome ? esc(OSP.nome) + ' · ' : ''}item ${esc(OSP.codigo)} — ao terminar, envie o laudo para ${OSP.destino}</span>` +
+const osBar = () => OSP ? `<div class="osbar"><span>${OSP.tipo === 'compra' && OSP.item ? `<b class="numitem" title="Escreva este número no controle: a etiqueta sai com ele">${esc(OSP.item)}</b> ` : ''}${OSP.icone} <b>${esc(OSP.rotulo)}</b> · ${OSP.nome ? esc(OSP.nome) + ' · ' : ''}item ${esc(OSP.codigo)} — ao terminar, envie o laudo para ${OSP.destino}</span>` +
   `<a href="${esc(osVoltaSemLaudo())}">↩ Voltar sem laudo</a></div>` : '';
 // Laudo resumido na URL de volta (defeitos, o que faltou testar, veredito).
 // g = grupo do item, x = valor medido (drift) e k = chave da checagem manual, usados pelo app de Compras
