@@ -152,6 +152,18 @@ canvas{max-width:100%;height:auto;display:block;margin:0 auto}
 .mchip{cursor:pointer;padding:8px 14px;border-radius:999px;border:1px solid var(--line);background:transparent;color:var(--text);font:inherit;font-size:14px}
 .mchip.sm{padding:5px 11px;font-size:13px}
 .mchip.on{border-color:var(--accent);background:rgba(96,165,250,.15)}
+/* inspeção visual: etapa obrigatória do laudo (pendente = laranja piscando, concluída = verde) */
+.insp{border:2px solid var(--warn)}
+.insp.pend{animation:inspPulse 1.6s ease-in-out infinite}
+.insp.feita{border-color:var(--ok)}
+.insp h3 .etapa{display:inline-block;background:var(--warn);color:#111;border-radius:999px;padding:2px 10px;font-size:12px;margin-right:8px;vertical-align:middle}
+.insp.feita h3 .etapa{background:var(--ok)}
+.insp .lista{margin:6px 0 12px;padding-left:20px;color:var(--muted,#94a3b8);font-size:14px}
+.insp .fim{margin-top:16px;display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+.insp.chama{animation:inspChama .25s 4 alternate}
+.inspaviso{background:rgba(245,158,11,.15);border:1px solid var(--warn);border-radius:12px;padding:10px 14px;margin-bottom:16px;font-weight:600}
+@keyframes inspPulse{50%{box-shadow:0 0 0 4px rgba(245,158,11,.25)}}
+@keyframes inspChama{to{transform:scale(1.015);box-shadow:0 0 0 6px rgba(245,158,11,.45)}}
 .mchip.warn{border-color:var(--warn);color:var(--warn);background:rgba(245,158,11,.12)}
 .mchip.fail{border-color:var(--bad);color:#fca5a5;background:rgba(239,68,68,.15)}
 .mchip a{margin-left:6px;cursor:pointer;opacity:.8}
@@ -365,14 +377,14 @@ const osBar = () => OSP ? `<div class="osbar"><span>${OSP.tipo === 'compra' && O
 // g = grupo do item, x = valor medido (drift) e k = chave da checagem manual, usados pelo app de Compras
 // para achar o sintoma da tabela de descontos.
 function enviarParaOS(rec) {
-  if (!OSP || !rec) return;
+  if (!OSP || !rec || !rec.inspecao) return;
   const probs = rec.items.filter(i => i.st === 'fail' || i.st === 'warn').sort((a, b) => RANK[b.st] - RANK[a.st]);
   const miss = rec.items.filter(i => i.st === 'miss');
   let corte = 90, url = '';
   do {
     const laudo = {ts: rec.ts, id: rec.id, v: rec.verdict, m: rec.model, b: rec.batt, fam: rec.fam,
       d: probs.slice(0, 25).map(p => ({n: p.n, g: p.g, d: String(p.d || '').slice(0, corte), st: p.st, ...(p.x != null ? {x: +p.x.toFixed(3)} : {}), ...(p.k ? {k: p.k} : {})})),
-      f: miss.slice(0, 25).map(m => m.n)};
+      f: miss.slice(0, 25).map(m => m.n), ...(rec.inspecao ? {i: {ts: rec.inspecao.ts, n: rec.inspecao.n}} : {})};
     url = osUrl(OSP.volta('&laudo=' + encodeURIComponent(JSON.stringify(laudo))));
     corte -= 30;
   } while (url.length > 6000 && corte > 0);
@@ -1563,6 +1575,17 @@ const MANUAIS = [
   {k: 'FONE_P2', n: 'Entrada de fone (P2) não funciona', st: 'warn'},
 ];
 const manDef = k => MANUAIS.find(m => m.k === k);
+// Inspeção visual (etapa obrigatória depois do laudo): sem ela o laudo não vai para a compra/OS nem passa ao próximo controle.
+// rec.inspecao = {ts, n: quantos defeitos visuais marcados}. Fica salva no histórico junto com o laudo.
+const inspecaoFeita = rec => !!(rec && rec.inspecao);
+const pedeInspecao = () => !!(S.view === 'report' && !S.reportFromHist && S.lastRec && !inspecaoFeita(S.lastRec));
+function chamarInspecao() {
+  const el = $('#insp'); if (!el) return;
+  el.scrollIntoView({behavior: 'smooth', block: 'center'});
+  el.classList.remove('chama'); void el.offsetWidth; el.classList.add('chama');
+  beepFalta();
+}
+function beepFalta() { try { beep(false); } catch (e) {} }
 // Checagem em andamento (algo marcado ou digitando "outro"): o botão A do controle não sai do laudo, só Enter/clique.
 const manualAberta = () => !!((S.lastRec && S.lastRec.manual && S.lastRec.manual.length) || document.activeElement?.id === 'mout');
 const manOpcoes = (m, fam) => !m || !m.qual ? [] : m.qual === 'botoes' ? (LABELS[fam] || LABELS.generic) : (MAN_OPC[m.qual] || []);
@@ -1575,17 +1598,24 @@ function aplicarManual(rec) {
   if (i >= 0) { H[i] = rec; store.set('ctrltest.hist', H); }
 }
 function manualHtml(rec) {
-  const man = rec.manual || [];
+  const man = rec.manual || [], feita = inspecaoFeita(rec), nDef = man.length;
   const chips = MANUAIS.map(m => { const on = man.some(x => x.k === m.k);
     return `<button class="mchip ${on ? m.st : ''}" data-m="t:${m.k}">${on ? '✓ ' : ''}${esc(m.n)}</button>`; }).join('');
   const subs = man.map(x => ({x, m: manDef(x.k)})).filter(o => o.m && o.m.qual).map(({x, m}) =>
     `<div class="msub"><b>${esc(m.n)} — qual?</b>${manOpcoes(m, rec.fam).map((o, j) =>
       `<button class="mchip sm ${x.sel.includes(o) ? 'on' : ''}" data-m="s:${m.k}:${j}">${esc(o)}</button>`).join('')}</div>`).join('');
   const outros = man.map((x, i) => x.k === 'OUTRO' ? `<span class="mchip fail">${esc(x.n)}<a data-m="x:${i}" title="Tirar">✕</a></span>` : '').join('');
-  return `<div class="panel noprint" style="margin-bottom:16px"><h3>Checagem manual — toque no que encontrar</h3>
+  const fim = feita
+    ? `<span>✓ Inspeção visual concluída — ${nDef ? `${nDef} defeito${nDef > 1 ? 's' : ''} visual${nDef > 1 ? 'is' : ''} marcado${nDef > 1 ? 's' : ''}` : 'nenhum defeito visual'}.</span><button class="btn sm" data-m="r">Reabrir</button>`
+    : `<button class="btn primary" data-m="c">${nDef ? `✓ Concluir inspeção (${nDef} marcado${nDef > 1 ? 's' : ''})` : '✓ Inspecionei: nenhum defeito visual'}</button>
+       <span class="mini">Obrigatório: sem concluir, o laudo não ${OSP ? `vai para ${OSP.destino} e ` : ''}não passa ao próximo controle.</span>`;
+  return `<div id="insp" class="panel noprint insp ${feita ? 'feita' : 'pend'}" style="margin-bottom:16px">
+    <h3><span class="etapa">${feita ? '✓ ETAPA 2 FEITA' : 'ETAPA 2 · OBRIGATÓRIA'}</span>👁 Inspeção visual — o que o teste não mede</h3>
+    ${feita ? '' : `<ul class="lista"><li>Carcaça: trincas, quebras, parafusos, adesivos</li><li>Borrachas e capas dos analógicos</li><li>Botões e gatilhos: frouxos, duros, afundados, molas</li><li>Ferrugem, oxidação, vazamento de pilha, sujeira</li><li>Peças faltando (tampa da pilha, capas, botões)</li></ul>`}
     <div class="mgrid">${chips}</div>${subs}
     <div class="msub"><input id="mout" placeholder="Outro defeito — descreva e tecle Enter" autocomplete="off"><button class="btn sm" data-m="o">＋ Adicionar</button></div>
-    ${outros ? `<div class="msub">${outros}</div>` : ''}</div>`;
+    ${outros ? `<div class="msub">${outros}</div>` : ''}
+    <div class="fim">${fim}</div></div>`;
 }
 function manualAcao(cmd) {
   const rec = S.lastRec;
@@ -1603,6 +1633,9 @@ function manualAcao(cmd) {
     if (!t) return;
     man.push({k: 'OUTRO', n: t.slice(0, 80), st: 'fail', sel: []});
   } else if (a === 'x') man.splice(+k, 1);
+  else if (a === 'c') rec.inspecao = {ts: Date.now(), n: man.length};
+  else if (a === 'r') delete rec.inspecao;
+  if (rec.inspecao) rec.inspecao.n = man.length;
   aplicarManual(rec);
   const y = scrollY; renderReport(rec, false); scrollTo(0, y);
   if (a === 'o') $('#mout')?.focus();
@@ -1625,8 +1658,9 @@ function renderReport(rec, fromHist) {
   $('#view-report').innerHTML = `
     <div class="rhead ${vc}">
       <div class="verdict">${ICON[vc]} ${rec.verdict}</div>
-      <div class="rmeta"><b>${esc(rec.id)}</b> · ${esc(rec.model)}${rec.conn ? ' · ' + (rec.conn === 'usb' ? 'USB' : 'Bluetooth') : ''} · ${fmtDate(rec.ts)} · Operador: ${esc(rec.op || '—')} · duração ${mmss(rec.dur)}</div>
+      <div class="rmeta"><b>${esc(rec.id)}</b> · ${esc(rec.model)}${rec.conn ? ' · ' + (rec.conn === 'usb' ? 'USB' : 'Bluetooth') : ''} · ${fmtDate(rec.ts)} · Operador: ${esc(rec.op || '—')} · duração ${mmss(rec.dur)} · Inspeção visual: ${rec.inspecao ? '✓ feita' + (rec.inspecao.n ? ` (${rec.inspecao.n} defeito${rec.inspecao.n > 1 ? 's' : ''})` : ' (nenhum defeito)') : 'não feita'}</div>
     </div>
+    ${!fromHist && !inspecaoFeita(rec) ? '<div class="inspaviso noprint">⚠️ Laudo automático pronto. Falta a <b>inspeção visual</b> (etapa 2, logo abaixo): olhe o controle e marque o que encontrar, ou confirme que não há defeito.</div>' : ''}
     <div class="rgrid">
       <div class="panel"><h3>Defeitos encontrados</h3>${probs.length ? list(probs) : '<p class="none">✓ Nenhum defeito encontrado.</p>'}</div>
       <div class="panel"><h3>Faltou testar</h3>${miss.length ? list(miss) : '<p class="none">✓ Todos os itens foram testados.</p>'}</div>
@@ -1636,11 +1670,11 @@ function renderReport(rec, fromHist) {
       <div class="bgrid">${rec.btns.map(b => `<span class="bchip ${b.st}">${esc(b.l)}<small>${b.n || ''}</small></span>`).join('')}</div></div>
     <div class="panel"><h3>Todas as verificações</h3><table class="tbl"><tbody>${rows}</tbody></table></div>
     ${!fromHist && OSP ? (normCod(rec.id) === normCod(OSP.codigo)
-      ? `<div class="osbar noprint"><span>${OSP.icone} ${esc(OSP.rotulo)}</span><button class="btn primary" data-k="o">↩ Enviar laudo para ${OSP.destino} <kbd>O</kbd></button></div>`
+      ? `<div class="osbar noprint"><span>${OSP.icone} ${esc(OSP.rotulo)}</span><button class="btn primary" data-k="o"${inspecaoFeita(rec) ? '' : ' title="Conclua a inspeção visual primeiro"'}>${inspecaoFeita(rec) ? '' : '🔒 '}↩ Enviar laudo para ${OSP.destino} <kbd>O</kbd></button></div>`
       : `<div class="osbar noprint"><span>⚠️ O ID testado (${esc(rec.id)}) não é o item esperado (${esc(OSP.codigo)}): o laudo não pode ir para ${OSP.destino}. Refaça com o código informado.</span></div>`) : ''}
     <div class="actions noprint">
       ${fromHist ? '<button class="btn" data-k="escape">Voltar <kbd>Esc</kbd></button>'
-                 : `<button class="btn primary" data-k="enter">Próximo controle <kbd>Enter${manualAberta() ? '' : ' / ' + esc(lab(0, rec.fam))}</kbd></button><button class="btn" data-k="r">Refazer teste <kbd>R</kbd></button>
+                 : `<button class="btn primary" data-k="enter"${inspecaoFeita(rec) ? '' : ' title="Conclua a inspeção visual primeiro"'}>${inspecaoFeita(rec) ? '' : '🔒 '}Próximo controle <kbd>Enter${manualAberta() ? '' : ' / ' + esc(lab(0, rec.fam))}</kbd></button><button class="btn" data-k="r">Refazer teste <kbd>R</kbd></button>
                     ${manualAberta() ? `<span class="mini">Com checagem manual marcada, o botão ${esc(lab(0, rec.fam))} do controle não passa para o próximo.</span>` : ''}`}
       <button class="btn" data-k="p">Imprimir / PDF <kbd>P</kbd></button>
     </div>`;
@@ -1978,6 +2012,7 @@ function handleKey(k) {
   if (S.view === 'report') {
     if (k === 'p') return window.print();
     if (S.reportFromHist) { if (k === 'escape') showView('history'); return; }
+    if ((k === 'o' || k === 'enter') && pedeInspecao()) return chamarInspecao();
     if (k === 'o' && OSP && S.lastRec && normCod(S.lastRec.id) === normCod(OSP.codigo)) return enviarParaOS(S.lastRec);
     if (k === 'enter') showStart();
     else if (k === 'r' && S.lastRec) { S.mode = 'idle'; showView('test'); startTest(true, S.lastRec.id); }
@@ -2080,7 +2115,7 @@ function frame(now) {
     drawLive(gp, pressed);
     if (S.mode === 'test') { if (S.quiet) quietTick(gp, now, pressed); else if (!S.paused) tickSession({gp, now, down, up}); }
     else if (S.mode === 'idle' && S.view === 'test' && down.has(0)) startTest(false);
-    else if (S.mode === 'report' && S.view === 'report' && !S.reportFromHist && down.has(0) && now - S.reportAt > 600 && !manualAberta()) showStart();
+    else if (S.mode === 'report' && S.view === 'report' && !S.reportFromHist && down.has(0) && now - S.reportAt > 600 && !manualAberta()) { if (pedeInspecao()) chamarInspecao(); else showStart(); }
   } catch (e) { Diag.registrar(e); }
 }
 
