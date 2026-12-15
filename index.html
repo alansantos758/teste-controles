@@ -75,7 +75,14 @@ canvas{max-width:100%;height:auto;display:block;margin:0 auto}
 .bar>i{display:block;height:100%;width:0;background:var(--accent)}
 .bar>i.full{background:var(--ok)}
 /* controle */
-.live svg{width:100%;height:auto;display:block}
+.live svg{width:100%;max-width:440px;height:auto;display:block;margin:0 auto}
+/* teste numa tela só (pedido do usuário, 15/12/2026): conferências manuais na coluna da direita e Finalizar sempre visível */
+#view-test .sec{margin-top:10px;padding-top:8px}
+#view-test .lead{margin-bottom:8px;font-size:14px}
+#view-test .panel{padding:16px 18px}
+#side .sec:first-child{margin-top:12px}
+#side .sens{grid-template-columns:1fr 160px}
+.actions.fixa{position:sticky;bottom:0;z-index:5;background:var(--panel);margin:12px -18px -16px;padding:10px 18px;border-top:1px solid var(--line);border-radius:0 0 14px 14px}
 .k{fill:var(--key);stroke:var(--keystroke);stroke-width:2;transition:fill .06s}
 .k.face{stroke:var(--c)}
 .k.done{fill:rgba(34,197,94,.25);stroke:rgba(34,197,94,.75)}
@@ -243,6 +250,7 @@ canvas{max-width:100%;height:auto;display:block;margin:0 auto}
           <dt>Bateria</dt><dd id="iBatt">—</dd>
           <dt>Sensores</dt><dd id="iHid">—</dd>
         </dl>
+        <div id="side"></div>
         <div class="feed" id="feed"></div>
       </div>
     </div>
@@ -428,7 +436,8 @@ const lab = (i, fam) => {
   const f = fam || (S.T ? S.T.fam : S.fam);
   return ((f === 'ps' && ehDs5() ? LABELS.ps5 : LABELS[f]) || LABELS.generic)[i] ?? `Botão ${i}`;
 };
-const stage = html => { $('#stage').innerHTML = html; };
+// side: seções que ficam na coluna da direita, sob o desenho do controle (só durante o teste)
+const stage = (html, side = '') => { $('#stage').innerHTML = html; const el = $('#side'); if (el) el.innerHTML = side; };
 const hint = t => { const h = $('#hint'); if (h) h.textContent = t; };
 const grade = (v, t) => v > t.fail ? 'fail' : v > t.warn ? 'warn' : 'ok';
 // ---------- limite de drift por modelo (aba Configuração) ----------
@@ -1269,7 +1278,10 @@ function renderShell() {
     ${T.fam === 'xbox' ? `<label class="calrow mini" style="cursor:pointer"><input type="checkbox" id="x360" ${T.x360 ? 'checked' : ''}> É um <b>Xbox 360</b> — drift reprova acima de ${f3(DriftConfig.limite('x360').fail)} (demais Xbox: ${f3(DriftConfig.limite('xbox').fail)})</label>` : ''}
     <div class="sec"><h3>Gatilhos</h3>
       ${Object.keys(T.tr).map(i => `<div class="trow"><b>${esc(lab(+i))}</b><div class="tbar"><i id="tb${i}"></i><b id="tm${i}"></b></div><span class="mini" id="ti${i}"></span></div>`).join('')}</div>
-    <div class="sec"><h3>Vibração</h3>
+    <div class="actions fixa">
+      <button class="btn primary" data-k="enter">Finalizar e gerar laudo <kbd>Enter</kbd></button>
+      <button class="btn" data-k="escape">Cancelar <kbd>Esc</kbd></button>
+    </div>`, `<div class="sec"><h3>Vibração</h3>
       ${MOTORS.map(([k, n]) => `<div class="vrow"><span>${n}</span>
         <button class="btn sm" data-k="v:${k}">▶ Vibrar</button>
         <button class="btn sm" id="vy-${k}" data-k="y:${k}">Vibrou</button>
@@ -1281,11 +1293,7 @@ function renderShell() {
              <div class="meter"><span>Acelerômetro — incline o controle</span><div class="bar"><i id="ma"></i></div></div></div>
         <div><canvas id="tc" width="200" height="112"></canvas><p class="mini">Touchpad — passe pelos 4 cantos</p></div></div>`
         : '<p class="mini" style="text-align:left">Sensores não conectados — giroscópio, touchpad e bateria não serão avaliados.</p>'}</div>
-      ${T.hidUsed ? `<div class="sec"><h3>Bateria e porta de carga</h3><p class="mini" style="text-align:left;font-size:14px" id="chg"></p></div>` : ''}` : ''}
-    <div class="actions">
-      <button class="btn primary" data-k="enter">Finalizar e gerar laudo <kbd>Enter</kbd></button>
-      <button class="btn" data-k="escape">Cancelar <kbd>Esc</kbd></button>
-    </div>`);
+      ${T.hidUsed ? `<div class="sec"><h3>Bateria e porta de carga</h3><p class="mini" style="text-align:left;font-size:14px" id="chg"></p></div>` : ''}` : ''}`);
   S._chipKey = {}; S._logV = -1; S._calwhy = undefined; S._drL = S._drR = undefined;
   const x = $('#x360');
   if (x) x.addEventListener('change', e => { setX360(e.target.checked); e.target.blur(); });
