@@ -681,8 +681,18 @@ async function hidAuto() {
 }
 async function hidRequest() {
   if (!('hid' in navigator)) return;
-  try { const [d] = await navigator.hid.requestDevice({filters: SONY_PIDS.map(productId => ({vendorId: SONY, productId}))}); if (d) await hidOpen(d); }
-  catch (e) { console.warn(e); }
+  S.hidErro = '';
+  try {
+    const [d] = await navigator.hid.requestDevice({filters: SONY_PIDS.map(productId => ({vendorId: SONY, productId}))});
+    if (d) await hidOpen(d); else S.hidErro = 'nenhum controle foi escolhido na janela do navegador';
+  } catch (e) { console.warn(e); S.hidErro = motivoHid(e); }
+}
+// Por que o navegador não abriu o controle (pedido do usuário, 15/12/2026: o PS5 ficava sem sensores sem dizer o motivo)
+function motivoHid(e) {
+  const m = (e && (e.name + ' ' + e.message)) || '';
+  if (/NotAllowed|Failed to open|InvalidState/i.test(m)) return 'o controle está em uso por outro programa ou aba (Steam, DS4Windows, outra aba deste teste): feche e tente de novo';
+  if (/SecurityError|gesture/i.test(m)) return 'o navegador só abre a janela com um clique ou o Enter do teclado';
+  return (e && e.message) || 'erro desconhecido';
 }
 async function hidOpen(d) {
   if (!d.opened) await d.open();
@@ -961,8 +971,14 @@ async function ps5Acao(act, id) {
 function ps5Desligar() { if (S.T && S.T.adapt) { S.T.adapt = false; ds5Resistencia(false).catch(() => {}); } }
 
 // ---------- vibração ----------
-function canRumble() { return !!currentPad()?.vibrationActuator || (S.hid && S.hidConn === 'usb'); }
+function canRumble() { return !!currentPad()?.vibrationActuator || (S.hid && S.hidConn === 'usb') || podePs5(); }
+// No DualSense o motor "forte" é o atuador háptico ESQUERDO e o "fraco" o DIREITO: vai pelo HID para testar um de cada vez
+const nomeMotor = (k, T) => T && T.ds5 ? (k === 'forte' ? 'Motor forte — atuador esquerdo' : 'Motor fraco — atuador direito') : k === 'forte' ? 'Motor forte' : 'Motor fraco';
+const ds5Vibrar = (esq, dir) => ds5Enviar(c => { c[0] = 0x03; c[2] = Math.round(dir * 255); c[3] = Math.round(esq * 255); });
 async function doRumble(strong, weak, ms) {
+  if (S.T && S.T.ds5 && podePs5()) {
+    try { await ds5Vibrar(strong, weak); setTimeout(() => ds5Vibrar(0, 0).catch(() => {}), ms); return; } catch (e) { console.warn(e); }
+  }
   const gp = currentPad();
   try {
     if (gp?.vibrationActuator) {
@@ -1260,8 +1276,9 @@ async function startTest(gesture, idOverride) {
   if (S.mode !== 'idle' || S.padIndex == null || S.starting) return;
   if (S.fam === 'ps' && !S.ps3 && !S.hid && 'hid' in navigator) {
     if (!gesture) { S._startHint = true; hint('Controle PlayStation: aperte Enter no teclado para liberar os sensores.'); setTimeout(() => S._startHint = false, 3000); return; }
-    S.starting = true; await hidRequest(); S.starting = false;
+    S.starting = true; await hidRequest(); await esperarSinalHid(); S.starting = false;
     if (S.mode !== 'idle' || S.padIndex == null) return;
+    if (!S.hid) setTimeout(() => logEv('Sensores não conectados: ' + (S.hidErro || 'sem resposta do controle') + '. Use "Conectar sensores agora".', true), 0);
   }
   const gp = currentPad(), nb = gp.buttons.length, fam = S.fam, now = performance.now();
   const T = {
@@ -1280,6 +1297,27 @@ async function startTest(gesture, idOverride) {
   for (const i of [6, 7]) if (i < nb) T.tr[i] = mkTrig();
   S.T = T; S.mode = 'test'; S.paused = false; S.confirm = false;
   showView('test'); padReset(); renderShell(); logEv('Teste iniciado');
+}
+/**
+ * Logo depois de abrir, o controle ainda não mandou relatório e S.hidConn (USB/Bluetooth) está vazio: a seção do PS5
+ * era montada como "sensores não conectados" e não voltava mais. Espera o primeiro relatório (até 2 s).
+ */
+async function esperarSinalHid() {
+  for (let t = 0; S.hid && !S.hidConn && t < 20; t++) await new Promise(r => setTimeout(r, 100));
+}
+/** Sensores conectados com o teste já em andamento: passam a valer no laudo (no PS5, entra também o Mute). */
+async function conectarSensoresNoTeste() {
+  const T = S.T;
+  if (!T || T.hidUsed) return;
+  await hidRequest(); await esperarSinalHid();
+  if (!S.hid || S.T !== T) { logEv('Sensores não conectados: ' + (S.hidErro || 'sem resposta do controle'), true); renderShell(); return; }
+  T.hidUsed = true;
+  if (S.placa && !T.placa) T.placa = S.placa;
+  if (T.ds5 && S.hidKind === 'ds5' && !T.btns.includes(18)) {
+    T.btns.push(18); T.b[18] = {n: 0, chat: {poll: 0, hid: 0}, cross: {}, maxHold: 0, downAt: null, heldAtStart: false};
+  }
+  logEv('Sensores conectados');
+  renderShell();
 }
 function autoId() { const n = store.get('ctrltest.seq', 0) + 1; store.set('ctrltest.seq', n); return 'CTRL-' + String(n).padStart(4, '0'); }
 function cancelTest() {
@@ -1438,7 +1476,7 @@ function renderShell() {
       <button class="btn primary" data-k="enter">Finalizar e gerar laudo <kbd>Enter</kbd></button>
       <button class="btn" data-k="escape">Cancelar <kbd>Esc</kbd></button>
     </div>`, `<div class="sec"><h3>Vibração</h3>
-      ${MOTORS.map(([k, n]) => `<div class="vrow"><span>${n}</span>
+      ${MOTORS.map(([k]) => `<div class="vrow"><span>${nomeMotor(k, T)}</span>
         <button class="btn sm" data-k="v:${k}">▶ Vibrar</button>
         <button class="btn sm" id="vy-${k}" data-k="y:${k}">Vibrou</button>
         <button class="btn sm" id="vn-${k}" data-k="n:${k}">Não vibrou</button></div>`).join('')}
@@ -1448,7 +1486,8 @@ function renderShell() {
         <div><div class="meter"><span>Giroscópio — gire o controle</span><div class="bar"><i id="mg"></i></div></div>
              <div class="meter"><span>Acelerômetro — incline o controle</span><div class="bar"><i id="ma"></i></div></div></div>
         <div><canvas id="tc" width="200" height="112"></canvas><p class="mini">Touchpad — passe pelos 4 cantos</p></div></div>`
-        : '<p class="mini" style="text-align:left">Sensores não conectados — giroscópio, touchpad e bateria não serão avaliados.</p>'}</div>
+        : `<p class="mini" style="text-align:left">Sensores não conectados${S.hidErro ? ' — <b>' + esc(S.hidErro) + '</b>' : ''}. Sem eles, giroscópio, touchpad, bateria${T.ds5 ? ', Mute, gatilhos adaptativos e luz' : ''} não são avaliados.</p>
+           ${'hid' in navigator && !S.ps3 ? '<button class="btn sm primary" data-k="hid">Conectar sensores agora</button>' : ''}`}</div>
       ${T.hidUsed ? `<div class="sec"><h3>Bateria e porta de carga</h3><p class="mini" style="text-align:left;font-size:14px" id="chg"></p></div>` : ''}` : ''}`);
   S._chipKey = {}; S._logV = -1; S._calwhy = undefined; S._drL = S._drR = undefined;
   const x = $('#x360');
@@ -1457,6 +1496,7 @@ function renderShell() {
 
 // Seção do DualSense: resistência (liga/desliga), confirmação do operador para L2, R2 e luz
 function ps5Html() {
+  if (S.T) S.T._ps5SemHid = !podePs5();
   if (!podePs5()) return '<div class="sec"><h3>PS5: gatilhos adaptativos e luz</h3><p class="mini" style="text-align:left">Sensores não conectados — gatilhos adaptativos e luz não serão avaliados.</p></div>';
   const linha = ([k, n]) => `<div class="vrow"><span>${n}</span>${k === 'luz' ? '<button class="btn sm" data-k="f:luz">▶ Testar luz</button>' : ''}
       <button class="btn sm" id="fy-${k}" data-k="fy:${k}">${k === 'luz' ? 'Acendeu' : 'Sentiu resistência'}</button>
@@ -1534,7 +1574,7 @@ function setRumble(k, v) {
   S.T.rumble[k] = v;
   $('#vy-' + k)?.classList.toggle('sel-ok', v === true);
   $('#vn-' + k)?.classList.toggle('sel-bad', v === false);
-  logEv(`${k === 'forte' ? 'Motor forte' : 'Motor fraco'}: ${v ? 'vibrou' : 'não vibrou'}`, !v);
+  logEv(`${nomeMotor(k, S.T)}: ${v ? 'vibrou' : 'não vibrou'}`, !v);
 }
 
 // ---------- avaliação ----------
@@ -1622,9 +1662,9 @@ function evaluate(T, now) {
   // vibração
   const rumbleUntested = MOTORS.every(([k]) => T.rumble[k] == null);
   if (rumbleUntested && !canRumble()) add('Vibração', 'Motores', 'na', 'não suportado nesta conexão/navegador');
-  else for (const [k, n] of MOTORS) {
+  else for (const [k] of MOTORS) {
     const v = T.rumble[k];
-    add('Vibração', n, v == null ? 'miss' : v ? 'ok' : 'fail', v == null ? 'não testado' : v ? 'vibrou' : 'não vibrou');
+    add('Vibração', nomeMotor(k, T), v == null ? 'miss' : v ? 'ok' : 'fail', v == null ? 'não testado' : v ? 'vibrou' : 'não vibrou');
   }
   // PS5: gatilhos adaptativos e luz (grupo próprio: o app de Compras não confunde com botão)
   if (T.ds5) {
@@ -2225,9 +2265,10 @@ function handleKey(k) {
   if (k === 'enter') return finalize(false);
   const [act, motor] = k.split(':');
   if (['f', 'fy', 'fn'].includes(act)) return ps5Acao(act, motor);
+  if (k === 'hid') return conectarSensoresNoTeste();
   const m = MOTORS.find(x => x[0] === motor);
   if (!m) return;
-  if (act === 'v') { doRumble(m[2], m[3], 800); logEv(`${m[1]}: vibração enviada`); }
+  if (act === 'v') { doRumble(m[2], m[3], 800); logEv(`${nomeMotor(motor, S.T)}: vibração enviada`); }
   else if (act === 'y') setRumble(motor, true);
   else if (act === 'n') setRumble(motor, false);
 }
@@ -2293,7 +2334,11 @@ function frame(now) {
   requestAnimationFrame(frame);
   try {
     const gp = pickPad();
-    if (now - lastInfo > 200) { lastInfo = now; updateInfo(); refreshStart(); Diag.atualizar(now); }
+    if (now - lastInfo > 200) {
+      lastInfo = now; updateInfo(); refreshStart(); Diag.atualizar(now);
+      // o PS5 conectou os sensores depois de a tela ser montada: mostra os gatilhos adaptativos e a luz
+      if (S.mode === 'test' && S.T && S.T.ds5 && S.T._ps5SemHid && S.T.hidUsed && podePs5()) renderShell();
+    }
     if (!gp) return;
     const pressed = gp.buttons.map(b => b.pressed || b.value > 0.5), down = new Set(), up = new Set();
     if (S.hid && S.hidKind === 'ds5') pressed[18] = S.hs.btn.has(18);
