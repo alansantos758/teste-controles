@@ -604,6 +604,7 @@ function updateInfo() {
   const b = S.hs.batt;
   $('#iBatt').innerHTML = S.hid && b
     ? `${b.pct}%${b.charging ? ' · carregando' : ''}${b.full ? ' · carga completa' : ''}${b.err ? ` · <span class="t-bad">${b.err}</span>` : ''}`
+    : has && S.ps3 && Ds3Usb.ativo() && Ds3Usb.batt ? (Ds3Usb.batt.charging ? 'carregando' : Ds3Usb.batt.pct + '%' + (Ds3Usb.batt.full ? ' · carga completa' : ''))
     : has && S.fam === 'xbox' ? 'não informado pelo navegador (Xbox)' : '—';
   let h = '—';
   if (has && S.fam === 'ps') {
@@ -620,9 +621,9 @@ function updateInfo() {
 
 // ---------- seleção do controle ----------
 const newest = pads => pads.length ? pads.reduce((a, b) => b.timestamp > a.timestamp ? b : a) : null;
-const currentPad = () => S.padIndex == null ? null : navigator.getGamepads()[S.padIndex];
+const currentPad = () => S.padIndex == null ? null : padPorIndice(S.padIndex);
 function pickPad() {
-  const pads = [...navigator.getGamepads()].filter(p => p && p.connected);
+  const pads = todosPads().filter(p => p.connected);
   let gp;
   if (S.mode === 'test') {
     gp = pads.find(p => p.index === S.padIndex) || (S.padIndex == null ? newest(pads) : null);
@@ -720,6 +721,92 @@ if ('hid' in navigator) {
     benchLost(e.device);
   });
   navigator.hid.addEventListener('connect', e => { if (e.device.vendorId === SONY && SONY_PIDS.includes(e.device.productId) && !S.hid && !S.ps3) hidOpen(e.device).catch(() => {}); });
+}
+// ---------- DualShock 3 (PS3) direto pela USB, sem ScpToolkit/driver (pedido do usuário, 15/12/2026) ----------
+// O Windows reconhece o DS3 mas ele só manda os botões depois de um pedido de "ligar" (relatório 0xF2, como o hid-sony
+// do Linux). Aqui o app lê o relatório 0x01 pelo WebHID e monta um controle no formato da Gamepad API (mapeamento
+// padrão), para o resto do teste tratar o PS3 como qualquer outro controle. Layout do relatório (sem o byte do ID):
+// [1] Select L3 R3 Start ↑ → ↓ ←  [2] L2 R2 L1 R1 △ ○ ✕ □  [3] PS  [5..8] LX LY RX RY  [17] L2 [18] R2 (pressão)  [29] bateria.
+// Se o ScpToolkit ainda estiver instalado, o controle fica no driver dele e não aparece aqui.
+const Ds3Usb = {
+  PID: 0x0268, INDICE: 90, dev: null, gp: null, batt: null, ligado: false,
+  BOTOES: [[2, 0x40], [2, 0x20], [2, 0x80], [2, 0x10], [2, 0x04], [2, 0x08], [2, 0x01], [2, 0x02],
+           [1, 0x01], [1, 0x08], [1, 0x02], [1, 0x04], [1, 0x10], [1, 0x40], [1, 0x80], [1, 0x20], [3, 0x01]],
+  ehDs3: d => d.vendorId === SONY && d.productId === Ds3Usb.PID,
+  ativo() { return !!(this.gp && this.gp.connected); },
+  async auto() {
+    if (!('hid' in navigator) || this.dev) return;
+    try { const d = (await navigator.hid.getDevices()).find(Ds3Usb.ehDs3); if (d) await this.abrir(d); } catch (e) { console.warn(e); }
+  },
+  /** Precisa de clique (o navegador só mostra a janela de permissão com gesto do usuário); 1x por PC e controle. */
+  async pedir() {
+    if (!('hid' in navigator)) return hint('Este navegador não lê USB direto: use o Google Chrome.');
+    try {
+      const [d] = await navigator.hid.requestDevice({filters: [{vendorId: SONY, productId: this.PID}]});
+      if (d) await this.abrir(d);
+      else hint('Nenhum controle de PS3 escolhido. Se ele não apareceu na janela, o ScpToolkit ainda está instalado neste PC.');
+    } catch (e) { hint('Não consegui abrir o controle de PS3: ' + e.message); }
+  },
+  async abrir(d) {
+    if (!d.opened) await d.open();
+    this.dev = d; this.ligado = false; this.batt = null;
+    this.gp = {id: 'DualShock 3 USB direto (Vendor: 054c Product: 0268)', index: this.INDICE, connected: true, mapping: 'standard',
+      timestamp: performance.now(), axes: [0, 0, 0, 0], buttons: Array.from({length: 17}, () => ({pressed: false, touched: false, value: 0})),
+      vibrationActuator: {type: 'dual-rumble', playEffect: (_, p) => this.vibrar(p.strongMagnitude, p.weakMagnitude, p.duration)}};
+    d.oninputreport = e => this.relatorio(e);
+    await this.ligar(d);
+  },
+  async ligar(d) {
+    for (const pedido of [() => d.receiveFeatureReport(0xF2), () => d.receiveFeatureReport(0xF5),
+                          () => d.sendFeatureReport(0xF4, new Uint8Array([0x42, 0x0c, 0x00, 0x00]))]) {
+      if (this.ligado) break;
+      try { await pedido(); } catch (e) {}
+      await new Promise(r => setTimeout(r, 300));
+    }
+    this.saida(0, 0).catch(() => {});                       // acende o LED 1: o controle para de piscar
+    if (!this.ligado) setTimeout(() => { if (this.dev === d && !this.ligado) hint('O controle de PS3 foi aberto, mas não mandou sinal: tire e recoloque o cabo e aperte o botão PS.'); }, 2000);
+  },
+  relatorio(e) {
+    const d = e.data;
+    if (e.reportId !== 0x01 || d.byteLength < 48 || !this.gp) return;
+    this.ligado = true;
+    const g = this.gp, eixo = v => Math.max(-1, Math.min(1, (v - 128) / 127.5));
+    let mudou = false;
+    this.BOTOES.forEach(([byte, bit], i) => {
+      const p = !!(d.getUint8(byte) & bit), v = i === 6 ? d.getUint8(17) / 255 : i === 7 ? d.getUint8(18) / 255 : p ? 1 : 0;
+      const b = g.buttons[i];
+      if (b.pressed !== p || Math.abs(b.value - v) > 0.004) { mudou = true; g.buttons[i] = {pressed: p, touched: p, value: v}; }
+    });
+    [5, 6, 7, 8].forEach((byte, i) => { const v = eixo(d.getUint8(byte)); if (Math.abs(g.axes[i] - v) > 0.004) { mudou = true; g.axes[i] = v; } });
+    if (mudou) g.timestamp = e.timeStamp || performance.now();
+    const b = d.getUint8(29);                              // 0..5 = nível, 0xEE carregando, 0xEF carga completa
+    this.batt = b === 0xee ? {pct: null, charging: true} : b === 0xef ? {pct: 100, full: true} : b <= 5 ? {pct: [0, 1, 25, 50, 81, 100][b]} : null;
+  },
+  // Relatório de saída 0x01 (layout do hid-sony): vibração + LEDs; cada LED {tempo, ciclo, liga, desliga, aceso}.
+  async saida(forte, fraco) {
+    const r = new Uint8Array(48);
+    r[1] = fraco > 0 ? 0xff : 0; r[2] = fraco > 0 ? 1 : 0; r[3] = forte > 0 ? 0xff : 0; r[4] = Math.round(forte * 255);
+    r[9] = 0x02;                                          // LED 1
+    for (let i = 0; i < 4; i++) r.set([0xff, 0x27, 0x10, 0x00, 0x32], 10 + i * 5);
+    await this.dev.sendReport(0x01, r);
+  },
+  async vibrar(forte, fraco, ms) {
+    if (!this.dev) return;
+    await this.saida(forte, fraco);
+    setTimeout(() => this.saida(0, 0).catch(() => {}), ms);
+  },
+  perdeu(d) { if (d === this.dev) { this.dev = null; this.ligado = false; this.batt = null; if (this.gp) this.gp.connected = false; } },
+};
+/** Controles vistos: os do navegador + o PS3 lido pela USB (sem a entrada nativa do mesmo PS3, para não contar duas vezes). */
+function todosPads() {
+  const nativos = [...navigator.getGamepads()].filter(Boolean);
+  if (!Ds3Usb.ativo()) return nativos;
+  return nativos.filter(p => !/product:\s*0268/i.test(p.id)).concat(Ds3Usb.gp);
+}
+const padPorIndice = i => i === Ds3Usb.INDICE ? (Ds3Usb.ativo() ? Ds3Usb.gp : null) : navigator.getGamepads()[i];
+if ('hid' in navigator) {
+  navigator.hid.addEventListener('connect', e => { if (Ds3Usb.ehDs3(e.device) && !Ds3Usb.dev) Ds3Usb.abrir(e.device).catch(err => console.warn(err)); });
+  navigator.hid.addEventListener('disconnect', e => Ds3Usb.perdeu(e.device));
 }
 const HID_OFF = {ds5: {b: 7, g: 15, a: 21, t: 32, bat: 52}, ds4: {b: 4, g: 12, a: 18, t: 34, bat: 29}};
 const hidKindOf = d => [0x0ce6, 0x0df2].includes(d.productId) ? 'ds5' : 'ds4';
@@ -1751,14 +1838,15 @@ function showStart() {
     <p class="hint" id="hint"></p>
     <p class="lead" style="margin:6px 0 0">Durante o teste, o app registra sozinho:</p>
     <ul class="plan"><li>Botões que não respondem</li><li>Falso contato / clique falhando</li><li>Botão preso, acionando outro ou acionando sozinho</li><li>Drift (empurrar e soltar) e retorno ao centro</li><li>Curso e formato dos analógicos (peça paralela), gatilhos</li><li>Vibração, bateria e sensores (PS)</li><li>Tudo que ficou sem testar</li></ul>
-    <div class="actions"><button class="btn primary" id="go" data-k="enter">Iniciar teste <kbd>Enter</kbd></button></div>`);
+    <div class="actions"><button class="btn primary" id="go" data-k="enter">Iniciar teste <kbd>Enter</kbd></button><button class="btn" id="ps3usb" hidden>Conectar controle de PS3 (USB)</button></div>`);
+  $('#ps3usb').onclick = () => Ds3Usb.pedir();
   if (OSP) { $('#cid').value = OSP.codigo; if (OSP.op && !$('#op').value.trim()) $('#op').value = OSP.op; }
   setTimeout(() => $('#cid')?.focus(), 0);
   refreshStart();
 }
 function refreshStart() {
   if (S.mode !== 'idle' || S.view !== 'test' || !$('#sTitle')) return;
-  const has = S.padIndex != null, n = [...navigator.getGamepads()].filter(p => p && p.connected).length;
+  const has = S.padIndex != null, n = todosPads().filter(p => p.connected).length;
   const needHid = has && S.fam === 'ps' && !S.ps3 && !S.hid && 'hid' in navigator;
   $('#sTitle').textContent = has ? `${S.model} pronto` : 'Conecte um controle';
   $('#sLead').innerHTML = !has
@@ -1767,10 +1855,11 @@ function refreshStart() {
       ? 'Bipe ou digite o código e aperte <b>Enter</b>. Na janela que abrir, selecione o controle para liberar bateria, giroscópio e touchpad.'
       : `Bipe ou digite o código e aperte <b>Enter</b> — ou <b>${lab(0)}</b> no controle.`;
   $('#go').disabled = !has;
+  $('#ps3usb').hidden = !('hid' in navigator) || Ds3Usb.ativo() || (has && !S.ps3);
   const w = [];
-  const x360s = [...navigator.getGamepads()].filter(p => p && p.connected && /xbox 360/i.test(p.id)).length;
+  const x360s = todosPads().filter(p => p.connected && /xbox 360/i.test(p.id)).length;
   if (n > 1) w.push(x360s > 1
-    ? 'O navegador vê mais de um "Xbox 360": costuma ser o ScpToolkit (driver de controle de PS3) criando controles virtuais. Feche o ScpToolkit, tire o receptor sem fio se não for usar e recarregue a página.'
+    ? 'O navegador vê mais de um "Xbox 360": costuma ser o ScpToolkit (driver de controle de PS3) criando controles virtuais. Desinstale o ScpToolkit (o app agora lê o PS3 direto pela USB, no botão "Conectar controle de PS3"), tire o receptor sem fio se não for usar e recarregue a página.'
     : 'Mais de um controle conectado — deixe só o que vai ser testado.');
   if (has && S.mapping !== 'standard') w.push('Mapeamento não padrão: os resultados podem não ser confiáveis.');
   if (!S._startHint) hint(w.join(' '));
@@ -2148,7 +2237,7 @@ const Diag = {
   atualizar(now) {
     let el = document.getElementById('diag');
     if (!el) { el = document.createElement('div'); el.id = 'diag'; el.className = 'diag'; document.body.appendChild(el); }
-    const pads = [...navigator.getGamepads()].filter(Boolean).map(p => {
+    const pads = todosPads().map(p => {
       const parado = Math.max(0, (now - p.timestamp) / 1000);
       return `${p.index === S.padIndex ? '▶' : ' '} #${p.index} ${p.connected ? '' : '(desligado) '}${p.id.slice(0, 48)} · ${p.mapping || 'sem mapeamento'} · ${parado < 1 ? 'mexendo agora' : 'parado há ' + parado.toFixed(0) + ' s'}`;
     });
@@ -2184,7 +2273,7 @@ function frame(now) {
 readColors();
 buildPad('generic');
 if (!navigator.getGamepads) stage('<h2>Navegador sem suporte</h2><p class="lead">Abra este arquivo no Google Chrome ou Microsoft Edge.</p>');
-else { showStart(); requestAnimationFrame(frame); }
+else { showStart(); requestAnimationFrame(frame); Ds3Usb.auto(); }
 </script>
 </body>
 </html>
