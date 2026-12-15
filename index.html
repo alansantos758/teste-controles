@@ -337,7 +337,7 @@ const CFG = {
   sectors: 24, sectorOk: 0.90, sectorTouched: 0.3,
   // Peça paralela (2026-11-27): o original tem curso circular (diagonal ≈ eixo); o paralelo é quase quadrado (até 1,41×).
   // Só alerta, sem reprovar: limite estimado sem controle de referência — ajustar com os valores que o laudo mostra.
-  formato: {warn: 1.12, difOutro: 0.08},
+  formato: {warn: 1.30, difOutro: 0.08},   // 1,30: só o quadrado rígido dos paralelos (≈1,37); original redondo ≈1,00 e 1,19 medido num controle não alertam (usuário, 15/12/2026)
   chatterGapMs: 35, chatterPressMs: 12,                // falso contato (bounce): intervalos suspeitos
   chatterWarn: 3,                                      // ocorrências para a dica no laudo (abaixo disso é tremor normal)
   chatterIgnore: [6, 7, 12, 13, 14, 15],               // gatilhos (analógicos) e D-pad (diagonais) dão falso positivo
@@ -1596,8 +1596,8 @@ function evaluate(T, now) {
       const q = quadratura(s), outro = quadratura(T.st[k === 'L' ? 'R' : 'L']);
       const comp = outro != null && Math.abs(q - outro) >= CFG.formato.difOutro ? ` · o outro analógico mede ${f2(outro)}` : '';
       add('Analógicos', `Formato do curso — ${nm}`, q > CFG.formato.warn ? 'warn' : 'ok',
-          q > CFG.formato.warn ? `quase quadrado (diagonal ${f2(q)}× o eixo) — possível analógico paralelo, não original${comp}`
-                               : `circular (diagonal ${f2(q)}× o eixo)${comp}`);
+          q > CFG.formato.warn ? `quadrado (diagonal ${f2(q)}× o eixo) — provável analógico paralelo, não original${comp}`
+                               : `${q > 1.12 ? 'arredondado' : 'circular'} (diagonal ${f2(q)}× o eixo)${comp}`);
     }
   }
   if (T.calib) {
