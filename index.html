@@ -1642,6 +1642,15 @@ function manualAcao(cmd) {
 }
 
 // ---------- laudo ----------
+// Aberto pela compra/OS e o ID testado é o item esperado: o laudo volta para lá
+const voltaComLaudo = rec => !!(OSP && rec && normCod(rec.id) === normCod(OSP.codigo));
+// Enter / botão A no laudo. Na compra/OS envia o laudo: antes abria outro teste ("Próximo controle"), o operador
+// ficava preso num teste que não podia voltar para a compra e o laudo não chegava (relato de 14/12/2026)
+function avancarDoLaudo() {
+  if (pedeInspecao()) return chamarInspecao();
+  if (voltaComLaudo(S.lastRec)) return enviarParaOS(S.lastRec);
+  showStart();
+}
 const vclass = v => v === 'REPROVADO' ? 'fail' : v === 'APROVADO' ? 'ok' : v === 'INCOMPLETO' ? 'miss' : 'warn';
 function renderReport(rec, fromHist) {
   S.reportFromHist = fromHist; showView('report');
@@ -1669,13 +1678,13 @@ function renderReport(rec, fromHist) {
     <div class="panel" style="margin-bottom:16px"><h3>Botões — ${okB} de ${rec.btns.length} OK</h3>
       <div class="bgrid">${rec.btns.map(b => `<span class="bchip ${b.st}">${esc(b.l)}<small>${b.n || ''}</small></span>`).join('')}</div></div>
     <div class="panel"><h3>Todas as verificações</h3><table class="tbl"><tbody>${rows}</tbody></table></div>
-    ${!fromHist && OSP ? (normCod(rec.id) === normCod(OSP.codigo)
-      ? `<div class="osbar noprint"><span>${OSP.icone} ${esc(OSP.rotulo)}</span><button class="btn primary" data-k="o"${inspecaoFeita(rec) ? '' : ' title="Conclua a inspeção visual primeiro"'}>${inspecaoFeita(rec) ? '' : '🔒 '}↩ Enviar laudo para ${OSP.destino} <kbd>O</kbd></button></div>`
+    ${!fromHist && OSP ? (voltaComLaudo(rec)
+      ? `<div class="osbar noprint"><span>${OSP.icone} ${esc(OSP.rotulo)}</span><button class="btn primary" data-k="o"${inspecaoFeita(rec) ? '' : ' title="Conclua a inspeção visual primeiro"'}>${inspecaoFeita(rec) ? '' : '🔒 '}↩ Enviar laudo para ${OSP.destino} <kbd>O / Enter${manualAberta() ? '' : ' / ' + esc(lab(0, rec.fam))}</kbd></button></div>`
       : `<div class="osbar noprint"><span>⚠️ O ID testado (${esc(rec.id)}) não é o item esperado (${esc(OSP.codigo)}): o laudo não pode ir para ${OSP.destino}. Refaça com o código informado.</span></div>`) : ''}
     <div class="actions noprint">
       ${fromHist ? '<button class="btn" data-k="escape">Voltar <kbd>Esc</kbd></button>'
-                 : `<button class="btn primary" data-k="enter"${inspecaoFeita(rec) ? '' : ' title="Conclua a inspeção visual primeiro"'}>${inspecaoFeita(rec) ? '' : '🔒 '}Próximo controle <kbd>Enter${manualAberta() ? '' : ' / ' + esc(lab(0, rec.fam))}</kbd></button><button class="btn" data-k="r">Refazer teste <kbd>R</kbd></button>
-                    ${manualAberta() ? `<span class="mini">Com checagem manual marcada, o botão ${esc(lab(0, rec.fam))} do controle não passa para o próximo.</span>` : ''}`}
+                 : `${voltaComLaudo(rec) ? '' : `<button class="btn primary" data-k="enter"${inspecaoFeita(rec) ? '' : ' title="Conclua a inspeção visual primeiro"'}>${inspecaoFeita(rec) ? '' : '🔒 '}Próximo controle <kbd>Enter${manualAberta() ? '' : ' / ' + esc(lab(0, rec.fam))}</kbd></button>`}<button class="btn" data-k="r">Refazer teste <kbd>R</kbd></button>
+                    ${manualAberta() ? `<span class="mini">Com checagem manual marcada, o botão ${esc(lab(0, rec.fam))} do controle não ${voltaComLaudo(rec) ? 'envia o laudo' : 'passa para o próximo'}.</span>` : ''}`}
       <button class="btn" data-k="p">Imprimir / PDF <kbd>P</kbd></button>
     </div>`;
 }
@@ -2013,8 +2022,8 @@ function handleKey(k) {
     if (k === 'p') return window.print();
     if (S.reportFromHist) { if (k === 'escape') showView('history'); return; }
     if ((k === 'o' || k === 'enter') && pedeInspecao()) return chamarInspecao();
-    if (k === 'o' && OSP && S.lastRec && normCod(S.lastRec.id) === normCod(OSP.codigo)) return enviarParaOS(S.lastRec);
-    if (k === 'enter') showStart();
+    if (k === 'o' && voltaComLaudo(S.lastRec)) return enviarParaOS(S.lastRec);
+    if (k === 'enter') return avancarDoLaudo();
     else if (k === 'r' && S.lastRec) { S.mode = 'idle'; showView('test'); startTest(true, S.lastRec.id); }
     return;
   }
@@ -2115,7 +2124,7 @@ function frame(now) {
     drawLive(gp, pressed);
     if (S.mode === 'test') { if (S.quiet) quietTick(gp, now, pressed); else if (!S.paused) tickSession({gp, now, down, up}); }
     else if (S.mode === 'idle' && S.view === 'test' && down.has(0)) startTest(false);
-    else if (S.mode === 'report' && S.view === 'report' && !S.reportFromHist && down.has(0) && now - S.reportAt > 600 && !manualAberta()) { if (pedeInspecao()) chamarInspecao(); else showStart(); }
+    else if (S.mode === 'report' && S.view === 'report' && !S.reportFromHist && down.has(0) && now - S.reportAt > 600 && !manualAberta()) avancarDoLaudo();
   } catch (e) { Diag.registrar(e); }
 }
 
