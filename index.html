@@ -249,6 +249,7 @@ canvas{max-width:100%;height:auto;display:block;margin:0 auto}
           <dt>Conexão</dt><dd id="iConn">—</dd>
           <dt>Bateria</dt><dd id="iBatt">—</dd>
           <dt>Sensores</dt><dd id="iHid">—</dd>
+          <dt>Placa</dt><dd id="iPlaca">—</dd>
         </dl>
         <div id="side"></div>
         <div class="feed" id="feed"></div>
@@ -391,7 +392,7 @@ function enviarParaOS(rec) {
   const miss = rec.items.filter(i => i.st === 'miss');
   let corte = 90, url = '';
   do {
-    const laudo = {ts: rec.ts, id: rec.id, v: rec.verdict, m: rec.model, b: rec.batt, fam: rec.fam,
+    const laudo = {ts: rec.ts, id: rec.id, v: rec.verdict, m: rec.model, b: rec.batt, fam: rec.fam, ...(rec.placa ? {pl: rec.placa} : {}),
       d: probs.slice(0, 25).map(p => ({n: p.n, g: p.g, d: String(p.d || '').slice(0, corte), st: p.st, ...(p.x != null ? {x: +p.x.toFixed(3)} : {}), ...(p.k ? {k: p.k} : {})})),
       f: miss.slice(0, 25).map(m => m.n), ...(rec.inspecao ? {i: {ts: rec.inspecao.ts, n: rec.inspecao.n}} : {})};
     url = osUrl(OSP.volta('&laudo=' + encodeURIComponent(JSON.stringify(laudo))));
@@ -598,6 +599,7 @@ function drawLive(gp, pressed) {
 function updateInfo() {
   const has = S.padIndex != null;
   $('#iModel').textContent = has ? S.model : '—';
+  $('#iPlaca').textContent = S.hid && S.placa ? S.placa : S.hid && S.placa === '' ? 'não identificada' : '—';
   $('#iConn').textContent = S.hid && S.hidConn ? (S.hidConn === 'usb' ? 'USB' : 'Bluetooth') : has ? 'Conectado' : '—';
   const b = S.hs.batt;
   $('#iBatt').innerHTML = S.hid && b
@@ -683,7 +685,34 @@ async function hidOpen(d) {
   S.hid = d; S.hidKind = hidKindOf(d); S.hidPid = d.productId;
   S.hidConn = null; S.hidFeat = false; S.hs.btn = new Set(); S.hs.batt = null;
   d.oninputreport = onHid;
+  S.placa = null;
+  lerPlaca(d).then(p => { if (S.hid !== d) return; S.placa = p; if (S.T && !S.T.placa) S.T.placa = p; refreshStart(); });
   refreshStart();
+}
+// Modelo da placa pelo USB/Bluetooth (pedido do usuário, 15/12/2026), pelo mesmo método do dualshock-tools
+// (github.com/dualshock-tools, licença MIT): DS4 → relatório 0xA3, versão de hardware nos bytes 0x23–0x24;
+// DualSense → relatório 0x20, bytes 24–27. O byte alto da versão diz a placa. Edge e clones: '' (não identificada).
+const PLACA_DS4 = [[a => a === 0x31, 'JDM-001'], [a => a === 0x43, 'JDM-011'], [a => a === 0x54, 'JDM-030'],
+  [a => a >= 0x64 && a <= 0x74, 'JDM-040'], [a => (a > 0x80 && a < 0x84) || a === 0x93, 'JDM-020'],
+  [a => a === 0xa4 || a === 0x90 || a === 0xa0, 'JDM-050'], [a => a === 0xb0 || a === 0xb4, 'JDM-055']];
+const PLACA_DS5 = {0x03: 'BDM-010', 0x04: 'BDM-020', 0x05: 'BDM-030', 0x06: 'BDM-040', 0x07: 'BDM-050', 0x08: 'BDM-050',
+  0x09: 'BDM-060R', 0x11: 'BDM-060M', 0x13: 'BDM-060X'};
+function placaPorVersao(kind, hw) {
+  const a = (hw >> 8) & 0xff;
+  if (kind === 'ds5') return PLACA_DS5[a] || '';
+  const p = PLACA_DS4.find(([teste]) => teste(a));
+  return p ? p[1] : '';
+}
+async function lerPlaca(d) {
+  try {
+    const kind = hidKindOf(d);
+    if (d.productId === 0x0df2) return '';                    // DualSense Edge: sem tabela de placas
+    const id = kind === 'ds5' ? 0x20 : 0xa3;
+    const v = await Promise.race([d.receiveFeatureReport(id), new Promise((_, rej) => setTimeout(() => rej(new Error('sem resposta')), 1500))]);
+    if (v.getUint8(0) !== id) return '';
+    if (kind === 'ds5') return v.byteLength >= 28 ? placaPorVersao('ds5', v.getUint32(24, true)) : '';
+    return v.byteLength >= 49 ? placaPorVersao('ds4', v.getUint16(0x23, true)) : '';   // clone responde com outro tamanho
+  } catch (e) { return ''; }
 }
 if ('hid' in navigator) {
   navigator.hid.addEventListener('disconnect', e => {
@@ -1112,7 +1141,7 @@ async function startTest(gesture, idOverride) {
     id: idOverride || ($('#cid')?.value || '').trim() || autoId(), op: $('#op').value.trim(),
     model: is360Inicial() ? 'Controle Xbox 360' : S.model, x360: is360Inicial(),
     ds5: fam === 'ps' && /DualSense/.test(S.model), ps5: {adL: null, adR: null, luz: null}, adapt: false,
-    fam, start: Date.now(), t0: now, hidUsed: !!S.hid, disconnects: 0, log: [], logV: 0,
+    fam, start: Date.now(), t0: now, hidUsed: !!S.hid, placa: S.hid && S.placa ? S.placa : '', disconnects: 0, log: [], logV: 0,
     btns: ORDER.filter(i => i < nb && (i !== 17 || fam === 'ps')),
     opt: fam === 'ps' ? [] : [16],     // botão Xbox/Home não é exposto pelo navegador
     b: {}, st: {L: mkStick(), R: mkStick()}, tr: {}, rumble: {forte: null, fraco: null},
@@ -1531,7 +1560,7 @@ function finalize(force) {
   ps5Desligar();
   const verdict = veredito(items);
   const rec = {
-    id: T.id, ts: T.start, dur: Date.now() - T.start, op: T.op, model: T.model, fam: T.fam,
+    id: T.id, ts: T.start, dur: Date.now() - T.start, op: T.op, model: T.model, fam: T.fam, placa: T.placa || '',
     conn: T.hidUsed ? S.hidConn : null, verdict, items, batt: T.batt ? T.batt.pct : null,
     btns: T.btns.map(i => ({l: lab(i, T.fam), st: bst[i], n: bn[i]})),
     events: T.log.filter(e => e.bad).map(e => `${mmss(e.t)} ${e.txt}`),
@@ -1690,7 +1719,7 @@ function renderReport(rec, fromHist) {
   $('#view-report').innerHTML = `
     <div class="rhead ${vc}">
       <div class="verdict">${ICON[vc]} ${rec.verdict}</div>
-      <div class="rmeta"><b>${esc(rec.id)}</b> · ${esc(rec.model)}${rec.conn ? ' · ' + (rec.conn === 'usb' ? 'USB' : 'Bluetooth') : ''} · ${fmtDate(rec.ts)} · Operador: ${esc(rec.op || '—')} · duração ${mmss(rec.dur)} · Inspeção visual: ${rec.inspecao ? '✓ feita' + (rec.inspecao.n ? ` (${rec.inspecao.n} defeito${rec.inspecao.n > 1 ? 's' : ''})` : ' (nenhum defeito)') : 'não feita'}</div>
+      <div class="rmeta"><b>${esc(rec.id)}</b> · ${esc(rec.model)}${rec.placa ? ' · placa ' + esc(rec.placa) : ''}${rec.conn ? ' · ' + (rec.conn === 'usb' ? 'USB' : 'Bluetooth') : ''} · ${fmtDate(rec.ts)} · Operador: ${esc(rec.op || '—')} · duração ${mmss(rec.dur)} · Inspeção visual: ${rec.inspecao ? '✓ feita' + (rec.inspecao.n ? ` (${rec.inspecao.n} defeito${rec.inspecao.n > 1 ? 's' : ''})` : ' (nenhum defeito)') : 'não feita'}</div>
     </div>
     ${!fromHist && !inspecaoFeita(rec) ? '<div class="inspaviso noprint">⚠️ Laudo automático pronto. Falta a <b>inspeção visual</b> (etapa 2, logo abaixo): olhe o controle e marque o que encontrar, ou confirme que não há defeito.</div>' : ''}
     <div class="rgrid">
