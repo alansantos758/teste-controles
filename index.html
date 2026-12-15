@@ -38,6 +38,9 @@ h3{margin:0 0 10px;font-size:13px;color:var(--muted);font-weight:600;text-transf
 .btn:disabled{opacity:.45;cursor:default}
 .btn.primary{background:var(--accent);border-color:var(--accent);color:#fff}
 .btn.sm{padding:4px 10px;font-size:13px}
+#btguia{background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:14px;padding:22px 26px;max-width:620px;width:92vw}
+#btguia::backdrop{background:rgba(0,0,0,.6)}
+#btguia h3{margin:0 0 10px}#btguia ol{margin:8px 0 12px;padding-left:22px;line-height:1.55}#btguia .chips{display:flex;flex-wrap:wrap;gap:8px;margin:8px 0}
 .btn.sel-ok{background:rgba(34,197,94,.2);border-color:var(--ok)}
 .btn.sel-bad{background:rgba(239,68,68,.2);border-color:var(--bad)}
 kbd{font:11px ui-monospace,Consolas,monospace;padding:1px 6px;border-radius:5px;border:1px solid currentColor;opacity:.75;margin-left:6px}
@@ -656,6 +659,7 @@ function padChanged(gp) {
   const d = detect(gp.id);
   S.fam = d.fam; S.model = d.model; S.mapping = gp.mapping; S.ps3 = !!d.ps3; S.x360 = !!d.x360;
   buildPad(S.fam); refreshStart();
+  if ($("#btguia")?.open) $("#btguia").close();   // o controle chegou: o guia de Bluetooth sai da frente
   if (S.fam === 'ps' && !S.ps3) hidAuto();
 }
 function padLost() {
@@ -796,6 +800,42 @@ const Ds3Usb = {
     setTimeout(() => this.saida(0, 0).catch(() => {}), ms);
   },
   perdeu(d) { if (d === this.dev) { this.dev = null; this.ligado = false; this.batt = null; if (this.gp) this.gp.connected = false; } },
+};
+
+// ---------- guia de conexão por Bluetooth (pedido do usuário, 15/12/2026) ----------
+// O navegador não pareia controles: o guia abre a tela de Bluetooth do Windows (ms-settings:bluetooth) e mostra
+// como pôr cada modelo em modo de pareamento. Depois do teste, lembra de remover o controle do PC.
+const BluetoothGuia = {
+  MODELOS: [
+    {k: 'ps4', nome: 'PS4', modo: 'Com o controle desligado, segure <b>SHARE + PS</b> juntos por uns 5 s, até a luz da barra piscar rápido (2 piscadas seguidas).', nomeWin: 'Wireless Controller'},
+    {k: 'ps5', nome: 'PS5', modo: 'Com o controle desligado, segure <b>CREATE + PS</b> juntos por uns 5 s, até a luz em volta do touchpad piscar rápido.', nomeWin: 'DualSense Wireless Controller'},
+    {k: 'xbox', nome: 'Xbox One / Series', modo: 'Ligue no botão Xbox e segure o <b>botão de parear</b> (o pequeno em cima, perto da entrada do cabo) por 3 s, até o Xbox piscar rápido. Só o Xbox One S/X e o Series têm Bluetooth: o primeiro Xbox One (sem plástico em volta do botão Xbox) só conecta por cabo.', nomeWin: 'Xbox Wireless Controller'},
+    {k: 'ps3', nome: 'PS3', fora: 'O controle de PS3 não conecta por Bluetooth no navegador. Use o cabo USB e o botão <b>Conectar controle de PS3 (USB)</b>.'},
+    {k: 'x360', nome: 'Xbox 360', fora: 'O controle de Xbox 360 não tem Bluetooth: use o cabo (o com fio) ou o receptor sem fio do próprio 360.'},
+  ],
+  abrir() {
+    let d = $('#btguia');
+    if (!d) { d = document.createElement('dialog'); d.id = 'btguia'; document.body.appendChild(d); d.addEventListener('close', () => setTimeout(() => $('#cid')?.focus(), 0)); }
+    d.innerHTML = '<h3>Conectar por Bluetooth</h3><p class="lead" style="margin:0">Qual controle?</p><div class="chips">' +
+      this.MODELOS.map(m => `<button class="btn" data-bt="${m.k}">${m.nome}</button>`).join('') + '</div><div id="btpassos"></div>' +
+      '<div class="actions"><button class="btn primary" id="btwin">Abrir Bluetooth do Windows</button><button class="btn" id="btfechar">Fechar</button></div>';
+    d.querySelectorAll('[data-bt]').forEach(b => b.onclick = () => this.mostrar(b.dataset.bt));
+    d.querySelector('#btwin').onclick = () => { location.href = 'ms-settings:bluetooth'; };
+    d.querySelector('#btfechar').onclick = () => d.close();
+    this.mostrar(S.fam === 'xbox' && !S.x360 ? 'xbox' : /DualSense/.test(S.model || '') ? 'ps5' : 'ps4');
+    if (!d.open) d.showModal();
+  },
+  mostrar(k) {
+    const m = this.MODELOS.find(x => x.k === k), d = $('#btguia');
+    d.querySelectorAll('[data-bt]').forEach(b => b.classList.toggle('sel-ok', b.dataset.bt === k));
+    d.querySelector('#btwin').hidden = !!m.fora;
+    d.querySelector('#btpassos').innerHTML = m.fora ? `<p class="hint">${m.fora}</p>` :
+      `<ol><li>Clique em <b>Abrir Bluetooth do Windows</b> (na 1ª vez o Chrome pergunta: marque "Sempre permitir" e abra).</li>
+        <li>${m.modo}</li>
+        <li>No Windows: <b>Adicionar dispositivo → Bluetooth</b> e escolha <b>${m.nomeWin}</b>.</li>
+        <li>Volte para esta tela e aperte um botão do controle.</li></ol>
+      <p class="hint"><b>Depois do teste:</b> na mesma tela do Windows, clique nos <b>⋯</b> do controle → <b>Remover dispositivo</b>. Se não remover, a lista vai enchendo e o controle volta a se conectar sozinho neste PC quando for ligado.</p>`;
+  },
 };
 /** Controles vistos: os do navegador + o PS3 lido pela USB (sem a entrada nativa do mesmo PS3, para não contar duas vezes). */
 function todosPads() {
@@ -1838,8 +1878,9 @@ function showStart() {
     <p class="hint" id="hint"></p>
     <p class="lead" style="margin:6px 0 0">Durante o teste, o app registra sozinho:</p>
     <ul class="plan"><li>Botões que não respondem</li><li>Falso contato / clique falhando</li><li>Botão preso, acionando outro ou acionando sozinho</li><li>Drift (empurrar e soltar) e retorno ao centro</li><li>Curso e formato dos analógicos (peça paralela), gatilhos</li><li>Vibração, bateria e sensores (PS)</li><li>Tudo que ficou sem testar</li></ul>
-    <div class="actions"><button class="btn primary" id="go" data-k="enter">Iniciar teste <kbd>Enter</kbd></button><button class="btn" id="ps3usb" hidden>Conectar controle de PS3 (USB)</button></div>`);
+    <div class="actions"><button class="btn primary" id="go" data-k="enter">Iniciar teste <kbd>Enter</kbd></button><button class="btn" id="ps3usb" hidden>Conectar controle de PS3 (USB)</button><button class="btn" id="btconectar">Conectar por Bluetooth</button></div>`);
   $('#ps3usb').onclick = () => Ds3Usb.pedir();
+  $('#btconectar').onclick = () => BluetoothGuia.abrir();
   if (OSP) { $('#cid').value = OSP.codigo; if (OSP.op && !$('#op').value.trim()) $('#op').value = OSP.op; }
   setTimeout(() => $('#cid')?.focus(), 0);
   refreshStart();
@@ -2264,7 +2305,7 @@ function frame(now) {
     S.prev = pressed;
     drawLive(gp, pressed);
     if (S.mode === 'test') { if (S.quiet) quietTick(gp, now, pressed); else if (!S.paused) tickSession({gp, now, down, up}); }
-    else if (S.mode === 'idle' && S.view === 'test' && down.has(0)) startTest(false);
+    else if (S.mode === 'idle' && S.view === 'test' && down.has(0) && !$('#btguia')?.open) startTest(false);
     else if (S.mode === 'report' && S.view === 'report' && !S.reportFromHist && down.has(0) && now - S.reportAt > 600 && !manualAberta()) avancarDoLaudo();
   } catch (e) { Diag.registrar(e); }
 }
