@@ -64,6 +64,7 @@ canvas{max-width:100%;height:auto;display:block;margin:0 auto}
 .trow .mini{text-align:left;margin:0}
 .tbar{position:relative;height:16px;background:var(--panel2);border-radius:8px;overflow:hidden}
 .tbar>i{position:absolute;left:0;top:0;bottom:0;width:0;background:var(--accent)}
+.tbar>i.ok{background:var(--ok)}.tbar>i.warn{background:var(--warn)}
 .tbar>b{position:absolute;top:0;bottom:0;width:3px;background:var(--warn);left:0}
 .vrow{display:flex;gap:8px;align-items:center;margin:6px 0;flex-wrap:wrap}
 .vrow>span{width:120px}
@@ -1302,8 +1303,20 @@ function ps5Html() {
     <p class="mini" style="text-align:left">Luz: a barra pisca vermelho, verde, azul e branco; os 5 LEDs de jogador e o LED do mute acendem juntos.</p></div>`;
 }
 
+// L2/R2 no desenho e na barra (pedido do usuário, 15/12/2026): verde quando o gatilho passou (chegou ao fim
+// com leitura progressiva), amarelo quando já dá para ver a falha, azul enquanto o teste dele está em andamento.
+// O veredito final continua no laudo (inclui o que só é medido no fim, como o acionamento junto com outro botão).
+function trigLiveState(t) {
+  if (t.max < 0.05) return '';
+  if (t.spk >= CFG.spikeMin) return 'warn';
+  const chegou = t.max >= CFG.trigMax.warn, progride = t.lv.size >= CFG.trigLevels;
+  if (chegou && progride) return 'ok';
+  if (t.n >= 2) return 'warn';   // já apertou até o fim 2 vezes e ainda não chega ao máximo ou não tem progressão
+  return 'part';
+}
 function renderLive(gp, now) {
   const T = S.T;
+  if (!S._trKey || S._trT !== T) { S._trKey = {}; S._trT = T; }
   $('#timer').textContent = mmss(now - T.t0);
   let done = 0;
   for (const i of T.btns) {
@@ -1332,6 +1345,8 @@ function renderLive(gp, now) {
     const t = T.tr[i];
     $('#tb' + i).style.width = t.v * 100 + '%'; $('#tm' + i).style.left = `calc(${t.max * 100}% - 3px)`;
     $('#ti' + i).textContent = `máx ${pct(t.max)} · ${t.n}x`;
+    const st = trigLiveState(t);
+    if (S._trKey[i] !== st) { S._trKey[i] = st; padState(+i, st); $('#tb' + i).className = st; }
   }
   if (T.fam === 'ps' && T.hidUsed) {
     const m = motionProgress(T);
