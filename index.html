@@ -654,7 +654,7 @@ function padChanged(gp) {
   S.padIndex = gp.index; S.padId = gp.id;
   S.prev = gp.buttons.map(b => b.pressed || b.value > 0.5); S.lastUp = [];
   if (S.mode === 'test') {
-    if (S.calib && S.calib.phase === 'xbox') { logEv('Controle voltou com o driver padrão'); xboxCalStatus(); return; }
+    if (xboxCalAtiva()) { logEv('Controle voltou com o driver padrão'); xboxCalStatus(); return; }
     if (S.paused) { S.paused = false; $('#pause').hidden = true; logEv('Controle reconectado'); }
     return;
   }
@@ -667,7 +667,7 @@ function padChanged(gp) {
 function padLost() {
   S.padIndex = null; S.padId = null;
   if (S.mode === 'test') {
-    if (S.calib && S.calib.phase === 'xbox') { logEv('Controle saiu do navegador (troca de driver)'); xboxCalStatus(); return; }
+    if (xboxCalAtiva()) { logEv('Controle saiu do navegador (troca de driver)'); xboxCalStatus(); return; }
     if (S.quiet) cancelQuiet();
     if (!S.paused) {
       S.paused = true; S.T.disconnects++; S.T.discAt = S.hidConn === 'bt' ? performance.now() : null;
@@ -1081,10 +1081,263 @@ function openCalib() {
     <p class="mini" style="text-align:left">Não conserta desgaste físico: se o módulo do analógico estiver gasto, o drift volta. Nesse caso o laudo indica troca.</p>
     <div class="actions"><button class="btn primary" data-k="enter">Calibrar <kbd>Enter</kbd></button><button class="btn" data-k="escape">Cancelar <kbd>Esc</kbd></button></div>`);
 }
-// Xbox: calibração feita no DriftGuard (WebUSB, exige o driver WinUSB); aqui guiamos e medimos antes/depois.
+// Xbox: calibração própria pelo cabo USB (WebUSB, exige o driver WinUSB); aqui guiamos e medimos antes/depois.
 // Com o WinUSB o controle some do navegador como gamepad, então a saída dele nesta fase não conta como queda.
-const XBOX_CAL_URL = 'https://driftguard.app/#dashboard';
 const ZADIG_URL = 'https://zadig.akeo.ie/';
+const xboxCalAtiva = () => !!(S.calib && /^xbox/.test(S.calib.phase));
+
+// ---------- Xbox Series X|S: calibração gravada no controle (GIP via WebUSB) ----------
+// É o mesmo pedido do app Acessórios Xbox (comando GIP 0x1e), documentado no projeto aberto xboxctl
+// (github.com/bb441db/xboxctl, licença 0BSD). O controle apaga a calibração ao começar, aprende o curso
+// do analógico com as voltas e grava sozinho. Xbox One S recusa; Series só responde com firmware 5.19 ou mais novo.
+const XBOX_GIRO = {voltas: 6, borda: 0.85, passoMin: 0.02, inicioMs: 5000, fimMs: 20000, paradoMs: 180000, salvando: 0x10};
+const XBOX_SEM_RESPOSTA = 'o controle não respondeu ao pedido de calibração — firmware antigo? Atualize pelo app Acessórios Xbox (precisa 5.19 ou mais novo)';
+
+// Transporte: abre a interface GIP, numera os pacotes, responde os ACKs e repassa o que chega.
+class GipLink {
+  constructor(dev) { this.dev = dev; this.seq = 1; this.ouvintes = new Set(); this.aberto = false; }
+  static pedirAoUsuario() { return navigator.usb.requestDevice({filters: [{vendorId: 0x045e}]}); }
+  async abrir() {
+    const d = this.dev, ehGip = a => a.interfaceClass === 0xff && a.interfaceSubclass === 0x47 && a.interfaceProtocol === 0xd0;
+    try { await d.open(); }
+    catch (e) { throw new Error('não foi possível abrir o controle — o driver WinUSB está ativo? (passo 1, "Modo calibrar")'); }
+    if (!d.configuration) await d.selectConfiguration(1);
+    const itf = d.configuration.interfaces.find(i => i.alternates.some(ehGip));
+    if (!itf) { await d.close().catch(() => {}); throw new Error('este aparelho não é um controle Xbox One/Series (sem interface GIP)'); }
+    await d.claimInterface(itf.interfaceNumber);
+    const eps = itf.alternates.find(ehGip).endpoints.filter(e => e.type === 'interrupt');
+    this.itf = itf.interfaceNumber;
+    this.epIn = eps.find(e => e.direction === 'in').endpointNumber;
+    this.epOut = eps.find(e => e.direction === 'out').endpointNumber;
+    this.aberto = true;
+    this.lerSempre();
+    await this.enviar([0x05, 0x20, 0x01, 0x01, 0x00]);   // Set Device State: Start
+    await sleep(500);
+  }
+  // bcdDevice 0x0517 = firmware 5.23
+  get firmware() { const d = this.dev; return [d.deviceVersionMajor, (d.deviceVersionMinor << 4) | d.deviceVersionSubminor]; }
+  proximaSeq() { const s = this.seq; this.seq = this.seq >= 255 ? 1 : this.seq + 1; return s; }
+  enviar(bytes) { return this.dev.transferOut(this.epOut, new Uint8Array(bytes)); }
+  async lerSempre() {
+    while (this.aberto) {
+      let r;
+      try { r = await this.dev.transferIn(this.epIn, 64); }
+      catch (e) { if (this.aberto) { this.aberto = false; this.avisar({cmd: -1}); } return; }
+      const p = r.status === 'ok' && r.data ? GipLink.parse(new Uint8Array(r.data.buffer, r.data.byteOffset, r.data.byteLength)) : null;
+      if (!p) continue;
+      if (p.flags & 0x10 && p.cmd !== 0x01) this.enviar(GipLink.ack(p)).catch(() => {});
+      this.avisar(p);
+    }
+  }
+  avisar(p) { for (const f of [...this.ouvintes]) f(p); }
+  ouvir(f) { this.ouvintes.add(f); return () => this.ouvintes.delete(f); }
+  // Resolve com o primeiro pacote que passa no filtro, ou null no tempo limite / queda do cabo.
+  esperar(filtro, ms) {
+    return new Promise(res => {
+      const fim = v => { clearTimeout(t); sai(); res(v); };
+      const sai = this.ouvir(p => { if (p.cmd === -1) fim(null); else if (filtro(p)) fim(p); });
+      const t = setTimeout(() => fim(null), ms);
+    });
+  }
+  async fechar() {
+    this.aberto = false;
+    try { await this.dev.releaseInterface(this.itf); } catch (e) {}
+    try { await this.dev.close(); } catch (e) {}
+  }
+  static parse(b) {
+    if (b.length < 4) return null;
+    let pos = 3;
+    const varint = () => { let v = 0; for (let s = 0; s < 28; s += 7) { if (pos >= b.length) return null; const x = b[pos++]; v |= (x & 0x7f) << s; if (!(x & 0x80)) return v; } return null; };
+    const len = varint();
+    if (len == null || (b[1] & 0x80 && varint() == null) || pos + len > b.length) return null;
+    return {cmd: b[0], flags: b[1], seq: b[2], payload: b.slice(pos, pos + len)};
+  }
+  static ack(p) {
+    const n = p.payload.length;
+    return [0x01, 0x20, p.seq, 9, 0, p.cmd, 0x20 | (p.flags & 0x0f), n & 0xff, n >> 8, 0, 0, 0, 0];
+  }
+}
+
+// Protocolo de calibração (0x1e): ler 0x0f, iniciar 0x10; máscara 1 = esquerdo, 2 = direito.
+class XboxCalibracao {
+  constructor(link) { this.link = link; }
+  async pedido(sub, mask) {
+    for (let t = 0; t < 2; t++) {
+      const resposta = this.link.esperar(p => p.cmd === 0x1e && p.payload[0] === sub, 2000);
+      await this.link.enviar([0x1e, 0x10, this.link.proximaSeq(), 2, sub, mask]);
+      const p = await resposta;
+      if (!this.link.aberto) throw new Error('o controle desconectou do cabo USB');
+      if (!p) continue;
+      if (p.payload.length === 2 && p.payload[1] !== 0) throw new Error('este controle não aceita calibração (Xbox One S e anteriores não têm essa função no firmware)');
+      return p.payload;
+    }
+    throw new Error(XBOX_SEM_RESPOSTA);
+  }
+  async ler(mask) { return XboxCalibracao.leitura(await this.pedido(0x0f, mask)); }
+  iniciar(mask) { return this.pedido(0x10, mask); }
+  // Apaga um pedido pendente (o controle reinicia e sai do USB).
+  reiniciar() { return this.link.enviar([0x05, 0x20, this.link.proximaSeq(), 0x01, 0x07]).catch(() => {}); }
+  // Resposta: 0f 00 <status>, depois blocos <máscara> + 4 × u16 (mín/máx horizontal e vertical) por analógico.
+  static leitura(pl) {
+    const out = {status: pl[2] ?? 0, L: null, R: null};
+    for (let i = 3; i < pl.length;) {
+      const m = pl[i], n = m === 1 || m === 2 ? 8 : m === 4 || m === 8 ? 5 : 0;
+      if (!n || i + 1 + n > pl.length) break;
+      if (n === 8) {
+        const w = k => pl[i + 1 + 2 * k] | pl[i + 2 + 2 * k] << 8;
+        out[m === 1 ? 'L' : 'R'] = {hMin: w(0), hMax: w(1), vMin: w(2), vMax: w(3)};
+      }
+      i += 1 + n;
+    }
+    return out;
+  }
+  // Relatório de entrada (0x20): botões u16, gatilhos 2 × u16, depois X/Y esquerdo e direito em i16 (Y para cima).
+  static eixos(p) {
+    if (p.cmd !== 0x20 || p.payload.length < 14) return null;
+    const v = new DataView(p.payload.buffer, p.payload.byteOffset, p.payload.byteLength), a = o => v.getInt16(o, true) / 32768;
+    return {L: [a(6), a(8)], R: [a(10), a(12)]};
+  }
+}
+
+// Conta as voltas na borda do analógico, em cada sentido.
+class ContadorVoltas {
+  constructor() { this.ultimo = null; this.horario = 0; this.anti = 0; }
+  feed(x, y) {
+    if (Math.hypot(x, y) < XBOX_GIRO.borda) { this.ultimo = null; return; }
+    const ang = Math.atan2(y, x);   // Y para cima: o ângulo cresce no sentido anti-horário
+    if (this.ultimo != null) {
+      let d = ang - this.ultimo;
+      if (d > Math.PI) d -= 2 * Math.PI; else if (d < -Math.PI) d += 2 * Math.PI;
+      if (Math.abs(d) >= XBOX_GIRO.passoMin) { if (d < 0) this.horario -= d; else this.anti += d; }
+    }
+    this.ultimo = ang;
+  }
+  get voltas() { return [this.horario / (2 * Math.PI), this.anti / (2 * Math.PI)]; }
+}
+
+function xboxErroUI(titulo, msg, nota) {
+  S.calib.phase = 'xbox-erro';
+  calibUI(`<h2>${titulo}</h2><p class="lead">${esc(msg)}</p>${nota ? `<p class="mini" style="text-align:left">${nota}</p>` : ''}
+    <div class="actions"><button class="btn primary" data-k="enter">Voltar <kbd>Enter</kbd></button></div>`);
+  beep(false);
+}
+// Passo 2 do guia: chamado direto do clique/tecla, pois o seletor de USB exige gesto do usuário.
+async function calibrarXboxUsb() {
+  const C = S.calib;
+  if (!('usb' in navigator)) return xboxErroUI('Calibração indisponível', 'Este navegador não tem WebUSB — use Chrome ou Edge.');
+  C.phase = 'xbox-usb';
+  let dev;
+  try { dev = await GipLink.pedirAoUsuario(); }
+  catch (e) { C.phase = 'xbox'; return openXboxCalib(); }   // fechou o seletor sem escolher
+  calibUI(`<h2>Corrigir drift — Xbox</h2><p class="lead"><span class="spin"></span>Conectando ao controle…</p>`);
+  const link = new GipLink(dev), cal = new XboxCalibracao(link);
+  C.link = link;
+  try {
+    await link.abrir();
+    const atual = await cal.ler(3);
+    if (atual.status) {
+      await xboxFecharUsb();
+      return xboxErroUI('Calibração pendente no controle', 'Há uma calibração anterior não terminada. Desconecte o cabo, conecte de novo e clique em "Calibrar aqui" outra vez.');
+    }
+    const [fa, fb] = link.firmware;
+    C.phase = 'xbox-ok';
+    calibUI(`<h2>Corrigir drift — Xbox</h2>
+      <p class="lead">Controle conectado (firmware ${fa}.${fb}). Os <b>dois analógicos</b> serão calibrados, um de cada vez, com <b>${XBOX_GIRO.voltas} voltas</b> em cada sentido encostando na borda.</p>
+      <p class="lead">⚠️ Ao começar, o controle <b>apaga a calibração atual</b> do analógico. Vá até o fim; se parar no meio, ele fica com a calibração de fábrica até refazer.</p>
+      <div class="actions"><button class="btn primary" data-k="enter">Começar <kbd>Enter</kbd></button><button class="btn" data-k="escape">Cancelar <kbd>Esc</kbd></button></div>`);
+  } catch (e) {
+    console.error(e);
+    await xboxFecharUsb();
+    xboxErroUI('Não foi possível calibrar', e.message, 'Nada foi alterado no controle.');
+  }
+}
+async function xboxFecharUsb() {
+  const C = S.calib;
+  if (C && C.link) { await C.link.fechar(); C.link = null; }
+}
+function xboxGiroUI(nome) {
+  calibUI(`<h2>Calibrando o analógico ${nome}</h2>
+    <p class="lead" id="xpasso"></p>
+    <div class="meter"><div class="bar"><i id="xbar"></i></div><span id="xcont"></span></div>
+    <canvas id="xcv" width="180" height="180" style="display:block;margin:6px auto"></canvas>
+    <div class="actions"><button class="btn" data-k="escape">Interromper <kbd>Esc</kbd></button></div>`);
+}
+function xboxGiroDesenhar(x, y) {
+  const cv = $('#xcv');
+  if (!cv) return;
+  const c = cv.getContext('2d'), W = cv.width, R = W / 2 - 10, cx = W / 2;
+  c.clearRect(0, 0, W, W);
+  c.lineWidth = 2; c.strokeStyle = COL['--line'];
+  c.beginPath(); c.arc(cx, cx, R, 0, 2 * Math.PI); c.stroke();
+  c.setLineDash([4, 4]); c.beginPath(); c.arc(cx, cx, R * XBOX_GIRO.borda, 0, 2 * Math.PI); c.stroke(); c.setLineDash([]);
+  const borda = Math.hypot(x, y) >= XBOX_GIRO.borda;
+  c.fillStyle = borda ? COL['--ok'] : COL['--accent'];
+  c.beginPath(); c.arc(cx + x * R, cx - y * R, 9, 0, 2 * Math.PI); c.fill();
+}
+// Uma volta completa de calibração de um analógico; o controle avisa o fim voltando o status a 0.
+async function xboxGirar(cal, lado) {
+  const C = S.calib, mask = lado === 'L' ? 1 : 2, cont = new ContadorVoltas(), G = XBOX_GIRO;
+  const sai = cal.link.ouvir(p => { const e = XboxCalibracao.eixos(p); if (e) { cont.feed(...e[lado]); xboxGiroDesenhar(...e[lado]); } });
+  try {
+    await cal.iniciar(mask);
+    let horario = true, base = 0, visto = false, mostrado = 0, fim = null;
+    const t0 = performance.now();
+    let ultimo = t0;
+    xboxGiroDesenhar(0, 0);
+    for (;;) {
+      if (C.abortar) throw new Error('interrompida pelo técnico');
+      const st = (await cal.ler(mask)).status;
+      visto = visto || st !== 0;
+      if (visto && st === 0) break;
+      const agora = performance.now(), [cw, ccw] = cont.voltas;
+      if (!visto && agora - t0 > G.inicioMs) throw new Error('o controle não iniciou a calibração');
+      let feitas = Math.min(G.voltas, Math.floor(horario ? cw : Math.max(0, ccw - base)));
+      if (feitas !== mostrado) { mostrado = feitas; ultimo = agora; }
+      if (horario && feitas >= G.voltas) { horario = false; base = ccw; feitas = mostrado = 0; ultimo = agora; beep(true); }
+      else if (!horario && feitas >= G.voltas && fim == null) fim = agora;
+      if (fim != null && agora - fim > G.fimMs) throw new Error('o controle não concluiu a calibração depois das voltas');
+      if (agora - ultimo > G.paradoMs) throw new Error('nenhum movimento do analógico por 3 minutos');
+      const p = $('#xpasso'), b = $('#xbar'), n = $('#xcont');
+      if (p) p.innerHTML = st === G.salvando ? '<b>Gravando no controle…</b> Solte o analógico.'
+        : horario ? 'Passo 1 de 2: encoste o analógico na borda e gire no <b>sentido horário ↻</b>.'
+        : 'Passo 2 de 2: agora gire no <b>sentido anti-horário ↺</b>, sempre na borda.';
+      if (b) { b.style.width = `${((horario ? 0 : G.voltas) + feitas) / (2 * G.voltas) * 100}%`; b.className = st === G.salvando ? 'full' : ''; }
+      if (n) n.textContent = `Voltas: ${feitas}/${G.voltas}`;
+      await sleep(300);
+    }
+  } finally { sai(); }
+  const lim = (await cal.ler(mask))[lado];
+  if (!lim || (!lim.hMax && !lim.vMax)) throw new Error('o controle terminou sem gravar a calibração');
+  return lim;
+}
+async function xboxCalibrarAnalogicos() {
+  const C = S.calib, cal = new XboxCalibracao(C.link), nomes = {L: 'esquerdo', R: 'direito'};
+  C.abortar = false;
+  const feitos = [];
+  try {
+    for (const lado of ['L', 'R']) {
+      C.phase = 'xbox-gira';
+      xboxGiroUI(nomes[lado]);
+      await xboxGirar(cal, lado);
+      feitos.push(nomes[lado]);
+      logEv(`Analógico ${nomes[lado]} calibrado e gravado no controle (USB)`);
+    }
+  } catch (e) {
+    console.error(e);
+    const lado = ['esquerdo', 'direito'][feitos.length];
+    await cal.reiniciar();   // tira o pedido pendente para a próxima tentativa
+    await xboxFecharUsb();
+    logEv(`Calibração do Xbox interrompida no analógico ${lado}: ${e.message}`, true);
+    return xboxErroUI('Calibração não concluída', e.message,
+      `${feitos.length ? `O analógico ${feitos[0]} ficou calibrado. ` : ''}O analógico <b>${lado}</b> ficou com a calibração de fábrica — refaça antes de entregar. O controle reinicia; desconecte e conecte o cabo se ele não voltar.`);
+  }
+  await xboxFecharUsb();
+  C.via = 'calibração própria (USB)';
+  C.feito = true;
+  C.phase = 'xbox';
+  beep(true);
+  openXboxCalib();
+}
 function sessionDrift(s) { const de = driftEps(s); return de.length ? median(de.map(e => e.off)) : NaN; }
 function xboxCalStatus() {
   const el = $('#xstat');
@@ -1098,17 +1351,18 @@ function openXboxCalib() {
   if (!S.calib || S.calib.phase !== 'xbox')
     S.calib = {phase: 'xbox', before: {L: {off: sessionDrift(T.st.L)}, R: {off: sessionDrift(T.st.R)}}};
   calibUI(`<h2>Corrigir drift — Xbox</h2>
-    <p class="lead">A calibração é feita no <b>DriftGuard</b>, com o controle no <b>cabo USB</b>. Ele grava na memória do controle.</p>
+    ${S.calib.feito ? '<p class="lead good">✓ <b>Calibração gravada no controle.</b> Falta voltar o driver (passo 3) e medir de novo.</p>' : ''}
+    <p class="lead">Para <b>Xbox Series X|S</b> (firmware 5.19 ou mais novo), com o controle no <b>cabo USB</b>. A calibração fica gravada na memória do controle. Xbox One S não tem essa função.</p>
     <ol class="misslist">
       <li><b>Troque o driver para WinUSB:</b> clique em <b>"Modo calibrar"</b> abaixo e aceite as permissões. Na primeira vez de cada modelo, use o Zadig: Options → List All Devices, escolha o controle Xbox (USB ID começando com <b>045E</b>), <b>WinUSB</b> → Replace Driver. O controle vai sumir desta tela — é esperado.</li>
-      <li>Abra o DriftGuard, conecte o controle, calibre os analógicos e <b>salve</b>. Feche a aba do DriftGuard. Não use a opção "Series conversion".</li>
+      <li>Clique em <b>"Calibrar aqui"</b>, escolha o controle Xbox na janela do navegador e siga as voltas na tela.</li>
       <li><b>Volte o driver padrão:</b> clique em <b>"Modo teste"</b> abaixo. Não apague o driver pelo Gerenciador de Dispositivos — o atalho "Modo calibrar" precisa dele na próxima vez.</li>
       <li>Quando o controle voltar aqui, <b>solte-o na mesa</b> e clique em "Medir de novo".</li>
     </ol>
     <p id="xstat" class="mini"></p>
     <div class="actions">
       <button class="btn" data-k="drv-calibrar">1. Modo calibrar</button>
-      <button class="btn" data-k="site">2. Abrir DriftGuard</button>
+      <button class="btn${S.calib.feito ? '' : ' primary'}" data-k="usb">2. Calibrar aqui</button>
       <button class="btn" data-k="drv-teste">3. Modo teste</button>
     </div>
     <p class="mini" style="text-align:left">Se os botões de modo não fizerem nada, rode uma vez neste PC o arquivo "Instalar botoes no app" da pasta driver-xbox.</p>
@@ -1133,9 +1387,10 @@ async function remeasureXbox() {
     C.phase = 'xbox';
     return openXboxCalib();
   }
-  T.calib = {before: {L: C.before.L.off, R: C.before.R.off}, after: {L: C.after.L.off, R: C.after.R.off}, saved: true, via: 'DriftGuard'};
+  const via = C.via || 'ferramenta externa';
+  T.calib = {before: {L: C.before.L.off, R: C.before.R.off}, after: {L: C.after.L.off, R: C.after.R.off}, saved: true, via};
   T.st.L.eps = []; T.st.L.cur = null; T.st.R.eps = []; T.st.R.cur = null;
-  logEv(`Drift após recalibrar no DriftGuard:esq ${f3(C.after.L.off)}, dir ${f3(C.after.R.off)}`);
+  logEv(`Drift após recalibrar (${via}): esq ${f3(C.after.L.off)}, dir ${f3(C.after.R.off)}`);
   C.phase = 'done';
   const lim = driftLim(T).warn;
   const cell = (a, b) => `<td>${f3(a)}</td><td class="${b <= lim ? 'good' : 'bad'}">${f3(b)}</td>`;
@@ -1209,8 +1464,12 @@ async function finishCalib(save) {
 }
 function calibKey(k) {
   const p = S.calib.phase;
-  if (p === 'xbox') {
-    if (k === 'site') window.open(XBOX_CAL_URL, '_blank', 'noopener');
+  if (p === 'xbox-ok') { if (k === 'enter') xboxCalibrarAnalogicos(); else if (k === 'escape') xboxFecharUsb().then(() => { S.calib.phase = 'xbox'; openXboxCalib(); }); }
+  else if (p === 'xbox-gira') { if (k === 'escape') S.calib.abortar = true; }
+  else if (p === 'xbox-erro') { if (k === 'enter' || k === 'escape') { S.calib.phase = 'xbox'; openXboxCalib(); } }
+  else if (p === 'xbox-usb') { /* conectando: aguarda */ }
+  else if (p === 'xbox') {
+    if (k === 'usb') calibrarXboxUsb();
     else if (k === 'zadig') window.open(ZADIG_URL, '_blank', 'noopener');
     else if (k.startsWith('drv-')) { location.href = 'ctrltest-driver:' + k.slice(4); logEv(`Pedido ao Windows: modo ${k.slice(4)} do driver`); }
     else if (k === 'enter') remeasureXbox();
@@ -1543,7 +1802,7 @@ function renderLive(gp, now) {
     S._calwhy = why;
     $('#calbtn').disabled = !!why;
     $('#calwhy').textContent = why ? `Indisponível: ${why}.`
-      : S.fam === 'xbox' ? 'Recalibração pelo DriftGuard, com medição antes e depois aqui.'
+      : S.fam === 'xbox' ? 'Series X|S: calibração gravada no controle pelo cabo USB, com medição antes e depois.'
       : 'Recalibra o centro dos dois analógicos na memória do controle.';
   }
   for (const i of Object.keys(T.tr)) {
