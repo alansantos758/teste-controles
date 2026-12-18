@@ -1091,7 +1091,16 @@ const xboxCalAtiva = () => !!(S.calib && /^xbox/.test(S.calib.phase));
 // (github.com/bb441db/xboxctl, licença 0BSD). O controle apaga a calibração ao começar, aprende o curso
 // do analógico com as voltas e grava sozinho. Xbox One S recusa; Series só responde com firmware 5.19 ou mais novo.
 const XBOX_GIRO = {voltas: 6, borda: 0.85, passoMin: 0.02, inicioMs: 5000, fimMs: 20000, paradoMs: 180000, salvando: 0x10};
-const XBOX_SEM_RESPOSTA = 'o controle não respondeu ao pedido de calibração — firmware antigo? Atualize pelo app Acessórios Xbox (precisa 5.19 ou mais novo)';
+// Modelos anteriores ao Series não têm o comando de calibração em nenhum firmware.
+const XBOX_SEM_CALIBRACAO = {0x02d1: 'Xbox One (1ª geração)', 0x02dd: 'Xbox One (com entrada P2)', 0x02e3: 'Xbox One Elite', 0x02ea: 'Xbox One S'};
+// Mensagem de bloqueio antes de abrir o controle ('' = pode tentar calibrar).
+function xboxSemCalibracao(productId, firmwareMajor) {
+  const modelo = XBOX_SEM_CALIBRACAO[productId];
+  if (modelo) return `Este controle é ${modelo}: o firmware dele não tem calibração de analógico, e nenhuma atualização adiciona essa função. A saída é trocar o módulo do analógico.`;
+  if (firmwareMajor < 5) return `Firmware ${firmwareMajor}.x é de controle anterior ao Series — não tem calibração de analógico. A saída é trocar o módulo do analógico.`;
+  return '';
+}
+const XBOX_SEM_RESPOSTA = 'o controle não respondeu ao pedido de calibração — se for Xbox Series, atualize pelo app Acessórios Xbox (precisa 5.19 ou mais novo); modelos Xbox One não têm essa função';
 
 // Transporte: abre a interface GIP, numera os pacotes, responde os ACKs e repassa o que chega.
 class GipLink {
@@ -1231,6 +1240,8 @@ async function calibrarXboxUsb() {
   catch (e) { C.phase = 'xbox'; return openXboxCalib(); }   // fechou o seletor sem escolher
   calibUI(`<h2>Corrigir drift — Xbox</h2><p class="lead"><span class="spin"></span>Conectando ao controle…</p>`);
   const link = new GipLink(dev), cal = new XboxCalibracao(link);
+  const bloqueio = xboxSemCalibracao(dev.productId, link.firmware[0]);
+  if (bloqueio) return xboxErroUI('Modelo sem calibração', bloqueio, 'Nada foi alterado no controle.');
   C.link = link;
   try {
     await link.abrir();
@@ -1352,7 +1363,7 @@ function openXboxCalib() {
     S.calib = {phase: 'xbox', before: {L: {off: sessionDrift(T.st.L)}, R: {off: sessionDrift(T.st.R)}}};
   calibUI(`<h2>Corrigir drift — Xbox</h2>
     ${S.calib.feito ? '<p class="lead good">✓ <b>Calibração gravada no controle.</b> Falta voltar o driver (passo 3) e medir de novo.</p>' : ''}
-    <p class="lead">Para <b>Xbox Series X|S</b> (firmware 5.19 ou mais novo), com o controle no <b>cabo USB</b>. A calibração fica gravada na memória do controle. Xbox One S não tem essa função.</p>
+    <p class="lead">Para <b>Xbox Series X|S</b> (firmware 5.19 ou mais novo), com o controle no <b>cabo USB</b>. A calibração fica gravada na memória do controle. Controles Xbox One (1ª geração, Elite e One S) não têm essa função.</p>
     <ol class="misslist">
       <li><b>Troque o driver para WinUSB:</b> clique em <b>"Modo calibrar"</b> abaixo e aceite as permissões. Na primeira vez de cada modelo, use o Zadig: Options → List All Devices, escolha o controle Xbox (USB ID começando com <b>045E</b>), <b>WinUSB</b> → Replace Driver. O controle vai sumir desta tela — é esperado.</li>
       <li>Clique em <b>"Calibrar aqui"</b>, escolha o controle Xbox na janela do navegador e siga as voltas na tela.</li>
