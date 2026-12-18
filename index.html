@@ -1492,9 +1492,20 @@ function calibKey(k) {
 }
 
 // ---------- canvases ----------
+// Escala do gráfico do analógico: lupa no centro para a zona de drift ficar visível
+// (pedido do usuário, 18/12/2026: o círculo verde de 0,080 tinha ~6 px). Até `k` o raio é ampliado
+// e ocupa metade do gráfico; o resto do curso vai na outra metade. A zona permitida fica em ~30% do raio.
+const ESCALA_STICK = { zonaNoGrafico: 0.3, metade: 0.5 };
+function escalaStick(lim) {
+  if (!lim) return r => r;
+  const k = Math.min(0.9, lim * ESCALA_STICK.metade / ESCALA_STICK.zonaNoGrafico), m = ESCALA_STICK.metade;
+  return r => r <= k ? r / k * m : m + (r - k) / (1 - k) * (1 - m);
+}
 function drawStick(cv, sec, trail, x, y, lim) {
   if (!cv) return;
   const c = cv.getContext('2d'), W = cv.width, R = W / 2 - 18, cx = W / 2, cy = W / 2, n = sec.length;
+  const f = escalaStick(lim);
+  const ponto = (px, py) => { const r = Math.hypot(px, py), s = r ? f(r) / r : 0; return [cx + px * s * R, cy + py * s * R]; };
   c.clearRect(0, 0, W, W);
   for (let k = 0; k < n; k++) {
     const a0 = k / n * 2 * Math.PI - Math.PI, a1 = (k + 1) / n * 2 * Math.PI - Math.PI;
@@ -1503,22 +1514,23 @@ function drawStick(cv, sec, trail, x, y, lim) {
   }
   c.lineWidth = 1; c.strokeStyle = COL['--line'];
   c.beginPath(); c.arc(cx, cy, R, 0, 2 * Math.PI); c.stroke();
-  c.setLineDash([4, 4]); c.beginPath(); c.arc(cx, cy, R * CFG.sectorOk, 0, 2 * Math.PI); c.stroke(); c.setLineDash([]);
+  c.setLineDash([4, 4]); c.beginPath(); c.arc(cx, cy, R * f(CFG.sectorOk), 0, 2 * Math.PI); c.stroke(); c.setLineDash([]);
   c.beginPath(); c.moveTo(cx - R, cy); c.lineTo(cx + R, cy); c.moveTo(cx, cy - R); c.lineTo(cx, cy + R); c.stroke();
   c.beginPath();
-  sec.forEach((v, k) => { const a = (k + 0.5) / n * 2 * Math.PI - Math.PI, px = cx + Math.cos(a) * v * R, py = cy + Math.sin(a) * v * R; k ? c.lineTo(px, py) : c.moveTo(px, py); });
+  sec.forEach((v, k) => { const a = (k + 0.5) / n * 2 * Math.PI - Math.PI, px = cx + Math.cos(a) * f(v) * R, py = cy + Math.sin(a) * f(v) * R; k ? c.lineTo(px, py) : c.moveTo(px, py); });
   c.closePath(); c.fillStyle = 'rgba(79,140,255,.12)'; c.fill();
   c.beginPath();
-  trail.forEach(([tx, ty], k) => { const px = cx + tx * R, py = cy + ty * R; k ? c.lineTo(px, py) : c.moveTo(px, py); });
+  trail.forEach(([tx, ty], k) => { const [px, py] = ponto(tx, ty); k ? c.lineTo(px, py) : c.moveTo(px, py); });
   c.strokeStyle = 'rgba(79,140,255,.5)'; c.lineWidth = 1.5; c.stroke();
   // zona permitida: dentro do círculo verde o desvio não conta como drift (limite do modelo, aba Configuração)
   if (lim) {
-    const zr = Math.max(3, lim * R);
+    const zr = Math.max(3, f(lim) * R);
     c.beginPath(); c.arc(cx, cy, zr, 0, 2 * Math.PI); c.fillStyle = 'rgba(34,197,94,.22)'; c.fill();
     c.lineWidth = 1.5; c.strokeStyle = COL['--ok']; c.stroke(); c.lineWidth = 1;
   }
   const rr = Math.hypot(x, y), fora = lim && rr > lim && rr < CFG.driftToque.presoOff;
-  c.beginPath(); c.arc(cx + x * R, cy + y * R, 6, 0, 2 * Math.PI); c.fillStyle = fora ? COL['--bad'] : COL['--accent']; c.fill();
+  const [bx, by] = ponto(x, y);
+  c.beginPath(); c.arc(bx, by, 6, 0, 2 * Math.PI); c.fillStyle = fora ? COL['--bad'] : COL['--accent']; c.fill();
 }
 function drawTouch(cv, q, trail) {
   if (!cv) return;
