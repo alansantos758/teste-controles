@@ -391,19 +391,50 @@ const osBar = () => OSP ? `<div class="osbar"><span>${OSP.tipo === 'compra' && O
 // Laudo resumido na URL de volta (defeitos, o que faltou testar, veredito).
 // g = grupo do item, x = valor medido (drift) e k = chave da checagem manual, usados pelo app de Compras
 // para achar o sintoma da tabela de descontos.
-function enviarParaOS(rec) {
-  if (!OSP || !rec || !rec.inspecao) return;
+function montarLaudo(rec, corte) {
   const probs = rec.items.filter(i => i.st === 'fail' || i.st === 'warn').sort((a, b) => RANK[b.st] - RANK[a.st]);
   const miss = rec.items.filter(i => i.st === 'miss');
+  return {ts: rec.ts, id: rec.id, v: rec.verdict, m: rec.model, b: rec.batt, fam: rec.fam, ...(rec.placa ? {pl: rec.placa} : {}),
+    d: probs.slice(0, 25).map(p => ({n: p.n, g: p.g, d: String(p.d || '').slice(0, corte), st: p.st, ...(p.x != null ? {x: +p.x.toFixed(3)} : {}), ...(p.k ? {k: p.k} : {})})),
+    f: miss.slice(0, 25).map(m => m.n), ...(rec.inspecao ? {i: {ts: rec.inspecao.ts, n: rec.inspecao.n}} : {})};
+}
+function enviarParaOS(rec) {
+  if (!OSP || !rec || !rec.inspecao) return;
   let corte = 90, url = '';
   do {
-    const laudo = {ts: rec.ts, id: rec.id, v: rec.verdict, m: rec.model, b: rec.batt, fam: rec.fam, ...(rec.placa ? {pl: rec.placa} : {}),
-      d: probs.slice(0, 25).map(p => ({n: p.n, g: p.g, d: String(p.d || '').slice(0, corte), st: p.st, ...(p.x != null ? {x: +p.x.toFixed(3)} : {}), ...(p.k ? {k: p.k} : {})})),
-      f: miss.slice(0, 25).map(m => m.n), ...(rec.inspecao ? {i: {ts: rec.inspecao.ts, n: rec.inspecao.n}} : {})};
-    url = osUrl(OSP.volta('&laudo=' + encodeURIComponent(JSON.stringify(laudo))));
+    url = osUrl(OSP.volta('&laudo=' + encodeURIComponent(JSON.stringify(montarLaudo(rec, corte)))));
     corte -= 30;
   } while (url.length > 6000 && corte > 0);
+  if (entregarNaGuiaDaOS(montarLaudo(rec, 90), url)) return;
   location.href = url;
+}
+// OS da Manutenção que abriu o teste numa guia nova (pedido do usuário, 18/12/2026): o laudo vai direto para a guia
+// da OS (window.opener) e esta guia se fecha. Antes esta guia virava o app de novo e ficavam duas guias iguais.
+// Sem confirmação da OS a tempo (guia fechada, versão antiga do app), volta pelo link como antes.
+const ENTREGA_OS = {tipo: 'ctrltest-laudo', confirmacao: 'ctrltest-laudo-ok', esperaMs: 15000};
+function entregarNaGuiaDaOS(laudo, urlVolta) {
+  let guiaOS = null;
+  try { guiaOS = window.opener && !window.opener.closed ? window.opener : null; } catch (e) {}
+  if (OSP.tipo !== 'os' || !guiaOS) return false;
+  const aviso = document.createElement('div');
+  aviso.style.cssText = 'position:fixed;inset:0;z-index:9999;background:rgba(15,23,42,.92);color:#e2e8f0;display:flex;align-items:center;justify-content:center;font:20px sans-serif;text-align:center;padding:20px';
+  aviso.textContent = '📤 Enviando o laudo para a ' + OSP.rotulo + '…';
+  document.body.appendChild(aviso);
+  const voltarPeloLink = () => { removeEventListener('message', ouvir); location.href = urlVolta; };
+  const limite = setTimeout(voltarPeloLink, ENTREGA_OS.esperaMs);
+  function ouvir(e) {
+    if (e.source !== guiaOS || !e.data || e.data.tipo !== ENTREGA_OS.confirmacao || e.data.os !== OSP.os) return;
+    clearTimeout(limite);
+    if (e.data.erro) return voltarPeloLink();
+    removeEventListener('message', ouvir);
+    aviso.textContent = '✅ Laudo registrado na ' + OSP.rotulo + '. Pode fechar esta guia.';
+    try { guiaOS.focus(); } catch (x) {}
+    window.close();
+  }
+  addEventListener('message', ouvir);
+  try { guiaOS.postMessage({tipo: ENTREGA_OS.tipo, os: OSP.os, laudo: JSON.stringify(laudo)}, '*'); }
+  catch (e) { clearTimeout(limite); removeEventListener('message', ouvir); aviso.remove(); return false; }
+  return true;
 }
 const MOTORS = [['forte', 'Motor forte', 1, 0], ['fraco', 'Motor fraco', 0, 1]];
 
