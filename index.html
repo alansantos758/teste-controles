@@ -1046,7 +1046,8 @@ const CAL = {
 };
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 function calibBlock() {
-  if (S.fam === 'xbox') return null;
+  // Vale a caixa "É um Xbox 360": no Windows o navegador pode dar esse nome a qualquer controle Xbox
+  if (S.fam === 'xbox') return (S.T ? S.T.x360 : S.x360) ? 'Xbox 360 sem calibração por software: limpar ou trocar o módulo do analógico' : null;
   if (S.ps3) return 'o DualShock 3 (PS3) não tem calibração por software — drift só se resolve trocando o módulo do analógico';
   if (S.fam !== 'ps') return 'disponível para Xbox e PlayStation (DS4 / DualSense)';
   if (!('hid' in navigator)) return 'navegador sem WebHID — use Chrome ou Edge';
