@@ -2203,15 +2203,7 @@ function renderReport(rec, fromHist) {
       <div class="verdict">${ICON[vc]} ${rec.verdict}</div>
       <div class="rmeta"><b>${esc(rec.id)}</b> · ${esc(rec.model)}${rec.placa ? ' · placa ' + esc(rec.placa) : ''}${rec.conn ? ' · ' + (rec.conn === 'usb' ? 'USB' : 'Bluetooth') : ''} · ${fmtDate(rec.ts)} · Operador: ${esc(rec.op || '—')} · duração ${mmss(rec.dur)} · Inspeção visual: ${rec.inspecao ? '✓ feita' + (rec.inspecao.n ? ` (${rec.inspecao.n} defeito${rec.inspecao.n > 1 ? 's' : ''})` : ' (nenhum defeito)') : 'não feita'}</div>
     </div>
-    ${!fromHist && !inspecaoFeita(rec) ? '<div class="inspaviso noprint">⚠️ Laudo automático pronto. Falta a <b>inspeção visual</b> (etapa 2, logo abaixo): olhe o controle e marque o que encontrar, ou confirme que não há defeito.</div>' : ''}
-    <div class="rgrid">
-      <div class="panel"><h3>Defeitos encontrados</h3>${probs.length ? list(probs) : '<p class="none">✓ Nenhum defeito encontrado.</p>'}</div>
-      <div class="panel"><h3>Faltou testar</h3>${miss.length ? list(miss) : '<p class="none">✓ Todos os itens foram testados.</p>'}</div>
-    </div>
-    ${fromHist ? '' : manualHtml(rec)}
-    <div class="panel" style="margin-bottom:16px"><h3>Botões — ${okB} de ${rec.btns.length} OK</h3>
-      <div class="bgrid">${rec.btns.map(b => `<span class="bchip ${b.st}">${esc(b.l)}<small>${b.n || ''}</small></span>`).join('')}</div></div>
-    <div class="panel"><h3>Todas as verificações</h3><table class="tbl"><tbody>${rows}</tbody></table></div>
+    <!-- Ações no alto (pedido do usuário, 22/12/2026: na bancada os botões ficavam no fim da página) -->
     ${!fromHist && OSP ? (voltaComLaudo(rec)
       ? `<div class="osbar noprint"><span>${OSP.icone} ${esc(OSP.rotulo)}</span><button class="btn primary" data-k="o"${inspecaoFeita(rec) ? '' : ' title="Conclua a inspeção visual primeiro"'}>${inspecaoFeita(rec) ? '' : '🔒 '}↩ Enviar laudo para ${OSP.destino} <kbd>O / Enter${manualAberta() ? '' : ' / ' + esc(lab(0, rec.fam))}</kbd></button></div>`
       : `<div class="osbar noprint"><span>⚠️ O ID testado (${esc(rec.id)}) não é o item esperado (${esc(OSP.codigo)}): o laudo não pode ir para ${OSP.destino}. Refaça com o código informado.</span></div>`) : ''}
@@ -2220,7 +2212,16 @@ function renderReport(rec, fromHist) {
                  : `${voltaComLaudo(rec) ? '' : `<button class="btn primary" data-k="enter"${inspecaoFeita(rec) ? '' : ' title="Conclua a inspeção visual primeiro"'}>${inspecaoFeita(rec) ? '' : '🔒 '}Próximo controle <kbd>Enter${manualAberta() ? '' : ' / ' + esc(lab(0, rec.fam))}</kbd></button>`}<button class="btn" data-k="r">Refazer teste <kbd>R</kbd></button>
                     ${manualAberta() ? `<span class="mini">Com checagem manual marcada, o botão ${esc(lab(0, rec.fam))} do controle não ${voltaComLaudo(rec) ? 'envia o laudo' : 'passa para o próximo'}.</span>` : ''}`}
       <button class="btn" data-k="p">Imprimir / PDF <kbd>P</kbd></button>
-    </div>`;
+    </div>
+    ${!fromHist && !inspecaoFeita(rec) ? '<div class="inspaviso noprint">⚠️ Laudo automático pronto. Falta a <b>inspeção visual</b> (etapa 2, logo abaixo): olhe o controle e marque o que encontrar, ou confirme que não há defeito.</div>' : ''}
+    <div class="rgrid">
+      <div class="panel"><h3>Defeitos encontrados</h3>${probs.length ? list(probs) : '<p class="none">✓ Nenhum defeito encontrado.</p>'}</div>
+      <div class="panel"><h3>Faltou testar</h3>${miss.length ? list(miss) : '<p class="none">✓ Todos os itens foram testados.</p>'}</div>
+    </div>
+    ${fromHist ? '' : manualHtml(rec)}
+    <div class="panel" style="margin-bottom:16px"><h3>Botões — ${okB} de ${rec.btns.length} OK</h3>
+      <div class="bgrid">${rec.btns.map(b => `<span class="bchip ${b.st}">${esc(b.l)}<small>${b.n || ''}</small></span>`).join('')}</div></div>
+    <div class="panel"><h3>Todas as verificações</h3><table class="tbl"><tbody>${rows}</tbody></table></div>`;
 }
 
 // ---------- tela inicial ----------
