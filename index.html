@@ -400,7 +400,7 @@ function montarLaudo(rec, corte) {
     f: miss.slice(0, 25).map(m => m.n), ...(rec.inspecao ? {i: {ts: rec.inspecao.ts, n: rec.inspecao.n}} : {}),
     // dm = medição do drift dos dois analógicos, mesmo quando passou (pedido do usuário, 29/12/2026: a ficha da manutenção
     // mostra o detalhe do teste de drift); d = pior desvio, limite do modelo e toques por direção
-    dm: rec.items.filter(i => /^Drift — /.test(i.n)).map(i => ({n: i.n, st: i.st, d: String(i.d || '').slice(0, corte + 40), ...(i.x != null ? {x: +i.x.toFixed(3)} : {}), ...(i.dr ? {dr: i.dr} : {})}))};
+    dm: rec.items.filter(i => /^Drift — /.test(i.n)).map(i => ({n: i.n, st: i.st, d: String(i.d || '').slice(0, corte + 40), ...(i.x != null ? {x: +i.x.toFixed(3)} : {}), ...(i.dr ? {dr: i.dr} : {}), ...(i.med || {})}))};
 }
 function enviarParaOS(rec) {
   if (!OSP || !rec || !rec.inspecao) return;
@@ -1948,6 +1948,11 @@ function evaluate(T, now) {
       if (sd > CFG.noiseWarn) d += `, leitura oscilando (±${f3(sd)})`;
       add('Analógicos', `Drift — ${nm}`, st, d, off);
       if (seta) items[items.length - 1].dr = seta;
+      // medição detalhada para o laudo (dm) e a ficha da manutenção (pedido do usuário, 29/12/2026): por direção, quantos
+      // toques e o pior desvio; total de medições (repouso + toques), limite do modelo, mínimo por direção, oscilação e presos
+      items[items.length - 1].med = {
+        q: Object.keys(R).map(k => ({s: DIR_SETA[k], n: R[k].length, ...(R[k].length ? {x: +Math.max(...R[k]).toFixed(3)} : {})})),
+        tot: de.length, lim: +driftLim(T).fail.toFixed(3), la: +driftLim(T).warn.toFixed(3), mn: N, osc: +sd.toFixed(3), pr: pr.length};
     }
     const touched = s.sec.filter(v => v > CFG.sectorTouched).length;
     if (touched < CFG.sectors) add('Analógicos', `Curso — ${nm}`, 'miss', `giro incompleto (${touched}/${CFG.sectors} direções)`);
