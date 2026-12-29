@@ -389,14 +389,18 @@ const osVoltaSemLaudo = () => osUrl(OSP.tipo === 'compra' ? OSP.volta('') : 'cod
 const osBar = () => OSP ? `<div class="osbar"><span>${OSP.tipo === 'compra' && OSP.num ? `<b class="numitem" title="Escreva este número no controle: a etiqueta sai com ele">${esc(OSP.num)}</b> ` : ''}${OSP.icone} <b>${esc(OSP.rotulo)}</b> · ${OSP.nome ? esc(OSP.nome) + ' · ' : ''}item ${esc(OSP.codigo)} — ao terminar, envie o laudo para ${OSP.destino}</span>` +
   `<a href="${esc(osVoltaSemLaudo())}">↩ Voltar sem laudo</a></div>` : '';
 // Laudo resumido na URL de volta (defeitos, o que faltou testar, veredito).
-// g = grupo do item, x = valor medido (drift), dr = seta da direção do drift e k = chave da checagem manual, usados pelo app de Compras
+// g = grupo do item, x = valor medido (drift), dr = seta da direção do drift e k = chave da checagem manual, usados pelo app de Compras;
+// dm = drift dos dois analógicos com o resultado de cada um (inclusive aprovado), mostrado na ficha da manutenção
 // para achar o sintoma da tabela de descontos.
 function montarLaudo(rec, corte) {
   const probs = rec.items.filter(i => i.st === 'fail' || i.st === 'warn').sort((a, b) => RANK[b.st] - RANK[a.st]);
   const miss = rec.items.filter(i => i.st === 'miss');
   return {ts: rec.ts, id: rec.id, v: rec.verdict, m: rec.model, b: rec.batt, fam: rec.fam, ...(rec.placa ? {pl: rec.placa} : {}),
     d: probs.slice(0, 25).map(p => ({n: p.n, g: p.g, d: String(p.d || '').slice(0, corte), st: p.st, ...(p.x != null ? {x: +p.x.toFixed(3)} : {}), ...(p.dr ? {dr: p.dr} : {}), ...(p.k ? {k: p.k} : {})})),
-    f: miss.slice(0, 25).map(m => m.n), ...(rec.inspecao ? {i: {ts: rec.inspecao.ts, n: rec.inspecao.n}} : {})};
+    f: miss.slice(0, 25).map(m => m.n), ...(rec.inspecao ? {i: {ts: rec.inspecao.ts, n: rec.inspecao.n}} : {}),
+    // dm = medição do drift dos dois analógicos, mesmo quando passou (pedido do usuário, 29/12/2026: a ficha da manutenção
+    // mostra o detalhe do teste de drift); d = pior desvio, limite do modelo e toques por direção
+    dm: rec.items.filter(i => /^Drift — /.test(i.n)).map(i => ({n: i.n, st: i.st, d: String(i.d || '').slice(0, corte + 40), ...(i.x != null ? {x: +i.x.toFixed(3)} : {}), ...(i.dr ? {dr: i.dr} : {})}))};
 }
 function enviarParaOS(rec) {
   if (!OSP || !rec || !rec.inspecao) return;
